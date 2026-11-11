@@ -144,6 +144,12 @@ checkpoint is complete.
   gains `viewer needs reconnect viewer=<id>` once, the configure
   page flags the viewer, and `/healthz` counts it under
   `needsReconnect`. Reconnecting logs `viewer reconnected`.
+- **A viewer has no Trakt account:** pulls for that viewer answer
+  `{"version": "trakt:none", "items": []}` and pushes answer 204 with
+  nothing enqueued, never a 404. A 404 would make AIOStreams count
+  the read as a failure and disable the sink after 20 consecutive
+  failures, so the empty answer is the designed nothing-to-import
+  signal.
 - **Trakt changed a response shape:** a periodic read-only check
   (at startup, then every 6 hours) validates the Trakt answers the
   pull depends on. A shape change logs
