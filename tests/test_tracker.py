@@ -1829,6 +1829,19 @@ class PullTests(TrackerTestCase):
         self.assertEqual(set(body["watched"]["counts"].keys()), {"tmdb:1396"})
         self.assertEqual(body["watched"]["nextUp"][0]["metaId"], "tmdb:1396")
 
+    def test_pull_version_uses_format_epoch_not_the_legacy_digest(self):
+        import hashlib
+        import json
+
+        self.connect_viewer("")
+        _status, body = http("GET", f"{self.base}/watch_state/pull.json")
+        activities = self.fake.activities
+        legacy_raw = "trakt|" + json.dumps(activities, sort_keys=True)
+        legacy = hashlib.sha256(legacy_raw.encode("utf-8")).hexdigest()[:24]
+        self.assertNotEqual(body["version"], legacy)
+        _status, again = http("GET", f"{self.base}/watch_state/pull.json?since={legacy}")
+        self.assertIn("watched", again)
+
     def test_pull_version_changes_on_watched_activity_and_is_stable_otherwise(self):
         self.connect_viewer("")
         _status, body = http("GET", f"{self.base}/watch_state/pull.json")

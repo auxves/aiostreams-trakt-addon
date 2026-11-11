@@ -17,6 +17,8 @@ from .trakt import NeedsReconnect, TraktClient, TraktError
 
 log = logging.getLogger("aiostreams_trakt_addon")
 
+PULL_FORMAT_EPOCH = 1
+
 
 def _stamp(shaped: JsonDict, source: JsonDict, key: str) -> JsonDict:
     at = mapping.iso_to_unix(source.get(key))
@@ -69,7 +71,9 @@ class PullService:
         data = self._client.call(viewer, "GET", "/sync/last_activities") or {}
         if not isinstance(data, dict):
             data = {}
-        raw = "trakt|" + json.dumps(data, sort_keys=True)
+        # The epoch moves the version when the pull construction changes, so a
+        # deployed fix re-imports once instead of matching the stale digest.
+        raw = f"trakt|{PULL_FORMAT_EPOCH}|" + json.dumps(data, sort_keys=True)
         return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:24]
 
     def _pull_items(self, viewer: str) -> list[JsonDict]:
