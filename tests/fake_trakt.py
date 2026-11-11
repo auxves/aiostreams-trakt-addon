@@ -54,10 +54,146 @@ def ids_key(ids: JsonDict | None) -> str:
     return ""
 
 
+def _valid_ids(ids: Any) -> bool:
+    return isinstance(ids, dict) and len(ids) > 0 and all(
+        isinstance(value, (str, int)) and not isinstance(value, bool) and value != ""
+        for value in ids.values()
+    )
+
+
+def _is_number(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _valid_rating(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and 1 <= value <= 10
+
+
+def validate_body(path: str, body: JsonDict) -> list[str]:
+    errors: list[str] = []
+
+    def entry_ids(entries: Any, label: str) -> None:
+        if not isinstance(entries, list):
+            errors.append(f"{label} must be a list")
+            return
+        for entry in entries:
+            if not isinstance(entry, dict) or not _valid_ids(entry.get("ids")):
+                errors.append(f"{label} entry needs a non-empty ids object")
+
+    if path.startswith("/scrobble/"):
+        progress = body.get("progress")
+        if not _is_number(progress) or not 0 <= progress <= 100:
+            errors.append("scrobble progress must be a number in [0, 100]")
+        has_movie = isinstance(body.get("movie"), dict)
+        has_episode = isinstance(body.get("episode"), dict)
+        if has_movie == has_episode:
+            errors.append("scrobble needs exactly one of movie or episode")
+        if has_movie and not _valid_ids(body["movie"].get("ids")):
+            errors.append("scrobble movie needs ids")
+        if has_episode:
+            episode = body["episode"]
+            show = body.get("show")
+            if not isinstance(show, dict) or not _valid_ids(show.get("ids")):
+                errors.append("episode scrobble needs show ids")
+            numbered = isinstance(episode.get("season"), int) and isinstance(
+                episode.get("number"), int
+            )
+            if not numbered and not _valid_ids(episode.get("ids")):
+                errors.append("episode scrobble needs season/number or ids")
+    elif path in ("/sync/history", "/sync/history/remove"):
+        entry_ids(body.get("movies", []), "movies")
+        shows = body.get("shows", [])
+        entry_ids(shows, "shows")
+        if isinstance(shows, list):
+            for show in shows:
+                if not isinstance(show, dict):
+                    continue
+                for season in show.get("seasons", []):
+                    if not isinstance(season.get("number"), int):
+                        errors.append("history season needs an integer number")
+                    for episode in season.get("episodes", []):
+                        if not isinstance(episode.get("number"), int):
+                            errors.append("history episode needs an integer number")
+        if "ids" in body and not (
+            isinstance(body["ids"], list)
+            and all(isinstance(i, int) and not isinstance(i, bool) for i in body["ids"])
+        ):
+            errors.append("history remove ids must be history entry ids")
+    elif path in ("/sync/watchlist", "/sync/watchlist/remove"):
+        entry_ids(body.get("movies", []), "movies")
+        entry_ids(body.get("shows", []), "shows")
+    elif path in ("/sync/ratings", "/sync/ratings/remove"):
+        rating_required = path == "/sync/ratings"
+        for kind in ("movies", "shows"):
+            entries = body.get(kind, [])
+            entry_ids(entries, kind)
+            if not isinstance(entries, list):
+                continue
+            for entry in entries:
+                if not isinstance(entry, dict):
+                    continue
+                if rating_required and kind == "movies" and not _valid_rating(
+                    entry.get("rating")
+                ):
+                    errors.append("movies entry needs an integer rating in [1, 10]")
+                if rating_required and kind == "shows":
+                    nested = any(
+                        _valid_rating(season.get("rating"))
+                        or any(
+                            _valid_rating(episode.get("rating"))
+                            for episode in season.get("episodes", [])
+                            if isinstance(episode, dict)
+                        )
+                        for season in entry.get("seasons", [])
+                        if isinstance(season, dict)
+                    )
+                    if not _valid_rating(entry.get("rating")) and not nested:
+                        errors.append(
+                            "shows entry needs a rating or a rated season or episode"
+                        )
+                for season in entry.get("seasons", []):
+                    if not isinstance(season.get("number"), int):
+                        errors.append("rating season needs an integer number")
+                    if (
+                        rating_required
+                        and "rating" in season
+                        and not _valid_rating(season["rating"])
+                    ):
+                        errors.append("season rating must be an integer in [1, 10]")
+                    for episode in season.get("episodes", []):
+                        if not isinstance(episode.get("number"), int):
+                            errors.append("rating episode needs an integer number")
+                        if (
+                            rating_required
+                            and "rating" in episode
+                            and not _valid_rating(episode["rating"])
+                        ):
+                            errors.append("episode rating must be an integer in [1, 10]")
+    elif path.startswith("/users/hidden/"):
+        entry_ids(body.get("movies", []), "movies")
+        entry_ids(body.get("shows", []), "shows")
+    elif path == "/oauth/device/code":
+        if not isinstance(body.get("client_id"), str) or not body["client_id"]:
+            errors.append("device code needs a client_id")
+    elif path == "/oauth/device/token":
+        if not isinstance(body.get("code"), str) or not isinstance(
+            body.get("client_id"), str
+        ):
+            errors.append("device token needs code and client_id")
+    elif path == "/oauth/token" and (
+        body.get("grant_type") != "refresh_token"
+        or not isinstance(body.get("refresh_token"), str)
+    ):
+        errors.append("refresh needs grant_type refresh_token and a refresh_token")
+    return errors
+
+
 class FakeTrakt:
     def __init__(self) -> None:
         self.calls: list[JsonDict] = []
         self.not_found: list[JsonDict] = []
+        self.schema_errors: list[str] = []
+        self.extra_watched_shows: list[JsonDict] = []
         self.fail_paths: set[str] = set()
         self.device_approved = False
         self.refresh_fails = False
@@ -118,6 +254,14 @@ class FakeTrakt:
                 if path in outer.fail_paths:
                     self._reply(500, {"error": "boom"})
                     return
+                if method == "POST" and isinstance(body, dict):
+                    problems = validate_body(path, body)
+                    if problems:
+                        outer.schema_errors.extend(
+                            f"{path}: {problem}" for problem in problems
+                        )
+                        self._reply(422, {"error": "request body failed schema validation"})
+                        return
                 status, payload, headers = outer.handle(method, path, query, body)
                 if status == 404:
                     outer.not_found.append({"method": method, "path": path})
@@ -207,15 +351,21 @@ class FakeTrakt:
         self.history.append(entry)
         return entry
 
-    def seed_watchlist(self, kind: str, ids: JsonDict, listed_at: int) -> None:
-        self.watchlist.append({"kind": kind, "ids": dict(ids), "listed_at": int(listed_at)})
+    def seed_watchlist(self, kind: str, ids: JsonDict, listed_at: int | None) -> None:
+        self.watchlist.append(
+            {
+                "kind": kind,
+                "ids": dict(ids),
+                "listed_at": None if listed_at is None else int(listed_at),
+            }
+        )
 
     def seed_rating(
         self,
         kind: str,
         ids: JsonDict,
         rating: int,
-        rated_at: int,
+        rated_at: int | None,
         season: int | None = None,
         episode: int | None = None,
     ) -> None:
@@ -226,7 +376,7 @@ class FakeTrakt:
             "season": season,
             "episode": episode,
             "rating": rating,
-            "rated_at": int(rated_at),
+            "rated_at": None if rated_at is None else int(rated_at),
         }
 
     def seed_hidden(self, section: str, ids: JsonDict, hidden_at: int) -> None:
@@ -297,7 +447,7 @@ class FakeTrakt:
             kind = "movie" if match.group(1) == "movies" else "show"
             entries = [
                 {
-                    "listed_at": _iso(e["listed_at"]),
+                    "listed_at": _iso(e["listed_at"]) if e.get("listed_at") is not None else None,
                     "rank": i + 1,
                     "id": i + 1,
                     "type": kind,
@@ -319,7 +469,10 @@ class FakeTrakt:
         if method == "GET" and match:
             return self._ratings_get(match.group(1), None, query)
         if method == "GET" and path in ("/sync/watched/movies", "/sync/watched/shows"):
-            return 200, self._watched(path.rsplit("/", 1)[1]), None
+            entries = self._watched(path.rsplit("/", 1)[1])
+            if path.endswith("/shows"):
+                entries = entries + self.extra_watched_shows
+            return 200, entries, None
         if method == "GET" and path == "/sync/playback":
             return self._paginate(list(self.playback), query)
         if method == "GET" and path == "/sync/last_activities":
@@ -512,7 +665,7 @@ class FakeTrakt:
             if rating is not None and r["rating"] != rating:
                 continue
             entry: JsonDict = {
-                "rated_at": _iso(r["rated_at"]),
+                "rated_at": _iso(r["rated_at"]) if r.get("rated_at") is not None else None,
                 "rating": r["rating"],
                 "type": kind,
             }

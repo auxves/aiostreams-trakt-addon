@@ -64,6 +64,9 @@ class TrackerTestCase(unittest.TestCase):
         self.assertEqual(
             self.fake.not_found, [], "addon called a Trakt endpoint that does not exist"
         )
+        self.assertEqual(
+            self.fake.schema_errors, [], "addon sent a Trakt request body off schema"
+        )
 
     def make_app(self, env):
         return App(Config(env))
@@ -856,6 +859,55 @@ class PullTests(TrackerTestCase):
         status, body = http("GET", f"{self.base}/watch_state/pull.json")
         self.assertEqual(status, 200)
         self.assertEqual([item["videoId"] for item in body["items"]], ["tt0111161"])
+
+    def test_pull_skips_playback_item_with_null_progress(self):
+        self.connect_viewer("")
+        self.fake.playback = [
+            {
+                "type": "movie",
+                "progress": None,
+                "paused_at": unix_to_iso(AT),
+                "id": 1,
+                "movie": {"ids": dict(MOVIE_IDS)},
+            }
+        ]
+        status, body = http("GET", f"{self.base}/watch_state/pull.json")
+        self.assertEqual(status, 200)
+        self.assertEqual(body["items"], [])
+
+    def test_pull_watchlist_entry_without_timestamp_omits_at(self):
+        self.connect_viewer("")
+        self.fake.seed_watchlist("movie", MOVIE_IDS, None)
+        status, body = http("GET", f"{self.base}/watch_state/pull.json")
+        self.assertEqual(status, 200)
+        entries = [e for e in body["watchlist"] if e["metaId"] == "tt0111161"]
+        self.assertEqual(entries, [{"type": "movie", "metaId": "tt0111161"}])
+
+    def test_pull_rating_without_timestamp_omits_at(self):
+        self.connect_viewer("")
+        self.fake.seed_rating("movie", MOVIE_IDS, 9, None)
+        status, body = http("GET", f"{self.base}/watch_state/pull.json")
+        self.assertEqual(status, 200)
+        entries = [e for e in body["ratings"] if e["metaId"] == "tt0111161"]
+        self.assertEqual(entries, [{"type": "movie", "metaId": "tt0111161", "rating": 9}])
+
+    def test_pull_watched_show_with_null_seasons(self):
+        self.connect_viewer("")
+        self.fake.extra_watched_shows = [
+            {
+                "plays": 4,
+                "last_watched_at": unix_to_iso(AT),
+                "type": "show",
+                "show": {"ids": {"imdb": "tt9999999", "tmdb": "4242"}},
+                "seasons": None,
+            }
+        ]
+        status, body = http("GET", f"{self.base}/watch_state/pull.json")
+        self.assertEqual(status, 200)
+        self.assertEqual(body["watched"]["counts"]["tt9999999"], {"watched": 0, "total": 0})
+        self.assertEqual(body["watched"]["counts"]["tmdb:4242"], {"watched": 0, "total": 0})
+        self.assertEqual(body["watched"]["episodes"], [])
+        self.assertEqual(body["watched"]["nextUp"], [])
 
     def test_drop_changes_version_and_appears_in_pull(self):
         self.connect_viewer("")

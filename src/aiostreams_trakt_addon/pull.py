@@ -17,6 +17,13 @@ log = logging.getLogger("aiostreams_trakt_addon")
 JsonDict = dict[str, Any]
 
 
+def _stamp(shaped: JsonDict, source: JsonDict, key: str) -> JsonDict:
+    at = mapping.iso_to_unix(source.get(key))
+    if at is not None:
+        shaped["at"] = at
+    return shaped
+
+
 class PullService:
     def __init__(self, config: Config, store: Store, client: TraktClient) -> None:
         self._config = config
@@ -69,24 +76,26 @@ class PullService:
             item = self._playback_item(entry)
             if item is not None:
                 items.append(item)
-        items.sort(key=lambda item: item["at"] or 0, reverse=True)
+        items.sort(key=lambda item: item.get("at") or 0, reverse=True)
         return items
 
     def _playback_item(self, entry: JsonDict) -> JsonDict | None:
+        progress = mapping.as_float(entry.get("progress"))
+        if progress is None:
+            return None
         kind = entry.get("type")
         if kind == "movie":
             base = mapping.base_id(mapping.media_ids(entry, "movie"))
             if base is None:
                 return None
-            return {
+            item: JsonDict = {
                 "type": "movie",
                 "metaId": base,
                 "videoId": base,
-                "progressPercent": entry.get("progress"),
-                "at": mapping.iso_to_unix(entry.get("paused_at")),
+                "progressPercent": progress,
                 "played": False,
             }
-        if kind == "episode":
+        elif kind == "episode":
             base = mapping.base_id(mapping.media_ids(entry, "show"))
             if base is None:
                 return None
@@ -95,17 +104,21 @@ class PullService:
             number = episode.get("number") if isinstance(episode, dict) else None
             if not isinstance(season, int) or not isinstance(number, int):
                 return None
-            return {
+            item = {
                 "type": "series",
                 "metaId": base,
                 "videoId": f"{base}:{season}:{number}",
                 "season": season,
                 "episode": number,
-                "progressPercent": entry.get("progress"),
-                "at": mapping.iso_to_unix(entry.get("paused_at")),
+                "progressPercent": progress,
                 "played": False,
             }
-        return None
+        else:
+            return None
+        paused = mapping.iso_to_unix(entry.get("paused_at"))
+        if paused is not None:
+            item["at"] = paused
+        return item
 
     def _pull_blocks(self, viewer: str) -> JsonDict:
         blocks: JsonDict = {}
@@ -150,36 +163,36 @@ class PullService:
             for season in entry.get("seasons") or []:
                 if not isinstance(season, dict):
                     continue
+                season_no = mapping.as_int(season.get("number"))
                 for episode in season.get("episodes") or []:
                     if not isinstance(episode, dict):
                         continue
                     if (episode.get("plays") or 0) < 1:
                         continue
+                    episode_no = mapping.as_int(episode.get("number"))
+                    if season_no is None or episode_no is None:
+                        continue
                     count += 1
-                    video = f"{base}:{season.get('number')}:{episode.get('number')}"
+                    video = f"{base}:{season_no}:{episode_no}"
                     watched["episodes"].append(video)
                     stamp = mapping.iso_to_unix(episode.get("last_watched_at")) or 0
-                    candidate = (
-                        stamp,
-                        mapping.as_int(season.get("number")) or 0,
-                        mapping.as_int(episode.get("number")) or 0,
-                        video,
-                    )
+                    candidate = (stamp, season_no, episode_no, video)
                     if last is None or candidate > last:
                         last = candidate
             for form in mapping.all_id_forms(ids_dict):
                 watched["counts"][form] = {"watched": count, "total": 0}
             if last is not None:
-                watched["nextUp"].append(
-                    {
-                        "type": "series",
-                        "metaId": base,
-                        "videoId": last[3],
-                        "season": last[1],
-                        "episode": last[2],
-                        "at": last[0] or mapping.iso_to_unix(entry.get("last_watched_at")),
-                    }
-                )
+                next_up: JsonDict = {
+                    "type": "series",
+                    "metaId": base,
+                    "videoId": last[3],
+                    "season": last[1],
+                    "episode": last[2],
+                }
+                anchor_at = last[0] or mapping.iso_to_unix(entry.get("last_watched_at"))
+                if anchor_at is not None:
+                    next_up["at"] = anchor_at
+                watched["nextUp"].append(next_up)
         dropped: list[str] = []
         for entry in hidden:
             if not isinstance(entry, dict):
@@ -200,25 +213,13 @@ class PullService:
                 continue
             base = mapping.base_id(mapping.media_ids(entry, "movie"))
             if base is not None:
-                out.append(
-                    {
-                        "type": "movie",
-                        "metaId": base,
-                        "at": mapping.iso_to_unix(entry.get("listed_at")),
-                    }
-                )
+                out.append(_stamp({"type": "movie", "metaId": base}, entry, "listed_at"))
         for entry in shows:
             if not isinstance(entry, dict):
                 continue
             base = mapping.base_id(mapping.media_ids(entry, "show"))
             if base is not None:
-                out.append(
-                    {
-                        "type": "series",
-                        "metaId": base,
-                        "at": mapping.iso_to_unix(entry.get("listed_at")),
-                    }
-                )
+                out.append(_stamp({"type": "series", "metaId": base}, entry, "listed_at"))
         return out
 
     def _pull_ratings(self, viewer: str) -> list[JsonDict] | None:
@@ -249,12 +250,11 @@ class PullService:
             base = mapping.base_id(mapping.media_ids(entry, "movie"))
             if base is not None:
                 out.append(
-                    {
-                        "type": "movie",
-                        "metaId": base,
-                        "rating": entry.get("rating"),
-                        "at": mapping.iso_to_unix(entry.get("rated_at")),
-                    }
+                    _stamp(
+                        {"type": "movie", "metaId": base, "rating": entry.get("rating")},
+                        entry,
+                        "rated_at",
+                    )
                 )
         for entry in shows:
             if not isinstance(entry, dict):
@@ -262,12 +262,11 @@ class PullService:
             base = mapping.base_id(mapping.media_ids(entry, "show"))
             if base is not None:
                 out.append(
-                    {
-                        "type": "series",
-                        "metaId": base,
-                        "rating": entry.get("rating"),
-                        "at": mapping.iso_to_unix(entry.get("rated_at")),
-                    }
+                    _stamp(
+                        {"type": "series", "metaId": base, "rating": entry.get("rating")},
+                        entry,
+                        "rated_at",
+                    )
                 )
         for entry in seasons:
             if not isinstance(entry, dict):
@@ -277,13 +276,16 @@ class PullService:
             number = season.get("number") if isinstance(season, dict) else None
             if base is not None and number is not None:
                 out.append(
-                    {
-                        "type": "series",
-                        "metaId": base,
-                        "season": number,
-                        "rating": entry.get("rating"),
-                        "at": mapping.iso_to_unix(entry.get("rated_at")),
-                    }
+                    _stamp(
+                        {
+                            "type": "series",
+                            "metaId": base,
+                            "season": number,
+                            "rating": entry.get("rating"),
+                        },
+                        entry,
+                        "rated_at",
+                    )
                 )
         for entry in episodes:
             if not isinstance(entry, dict):
@@ -294,12 +296,15 @@ class PullService:
             ep_no = episode.get("number") if isinstance(episode, dict) else None
             if base is not None and season_no is not None and ep_no is not None:
                 out.append(
-                    {
-                        "type": "series",
-                        "metaId": base,
-                        "videoId": f"{base}:{season_no}:{ep_no}",
-                        "rating": entry.get("rating"),
-                        "at": mapping.iso_to_unix(entry.get("rated_at")),
-                    }
+                    _stamp(
+                        {
+                            "type": "series",
+                            "metaId": base,
+                            "videoId": f"{base}:{season_no}:{ep_no}",
+                            "rating": entry.get("rating"),
+                        },
+                        entry,
+                        "rated_at",
+                    )
                 )
         return out
