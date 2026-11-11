@@ -98,7 +98,7 @@ Good to know:
 | `TRAKT_API_BASE`      | no       | `https://api.trakt.tv` | Override the Trakt API base URL (tests, proxies).                                                                       |
 | `DATA_DIR`            | no       | `./data`               | Where the addon keeps its data between restarts. Point it at a persistent volume.                                       |
 | `PORT`                | no       | `8787`                 | Listen port (1–65565). Invalid values fail fast at startup.                                                             |
-| `WORKER_POLL_SECONDS` | no       | `1`                    | Seconds between background worker passes. Must be >= 0.                                                                 |
+| `WORKER_POLL_SECONDS` | no       | `0.5`                  | Seconds between background worker passes. Must be >= 0.                                                                 |
 
 Data survives restarts: watch events that arrive while Trakt is
 unreachable stay queued on disk and sync once Trakt answers again.
@@ -165,7 +165,7 @@ is required (see `.python-version`).
 uv sync --extra dev   # install dev tools (ruff, mypy, pytest, coverage)
 uv run pytest         # run the test suite (no network, no Trakt account)
 uv run ruff check .   # lint
-uv run mypy aiostreams_trakt_addon  # type check
+uv run mypy src  # type check
 ```
 
 The suite needs no network access and no Trakt account.
