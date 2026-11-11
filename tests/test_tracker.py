@@ -1435,6 +1435,110 @@ class PullTests(TrackerTestCase):
         self.assertEqual(body["watched"]["episodes"], [])
         self.assertEqual(body["watched"]["nextUp"], [])
 
+    def test_pull_repeated_plays_count_the_episode_once(self):
+        self.connect_viewer("")
+        for offset in (0, 100, 200):
+            self.fake.seed_history_episode(SHOW_IDS, 3, 7, AT + offset)
+        status, body = http("GET", f"{self.base}/watch_state/pull.json")
+        self.assertEqual(status, 200)
+        self.assertEqual(body["watched"]["episodes"], ["tt0903747:3:7"])
+        self.assertEqual(body["watched"]["counts"]["tt0903747"], {"watched": 1, "total": 0})
+        self.assertEqual(body["watched"]["nextUp"][0]["videoId"], "tt0903747:3:7")
+        self.assertEqual(body["watched"]["nextUp"][0]["at"], AT + 200)
+
+    def test_pull_nextup_anchor_follows_recency_not_numbering(self):
+        self.connect_viewer("")
+        self.fake.seed_history_episode(SHOW_IDS, 3, 8, AT)
+        self.fake.seed_history_episode(SHOW_IDS, 3, 7, AT + 100)
+        self.fake.seed_history_episode(SHOW_IDS, 2, 1, AT + 200)
+        status, body = http("GET", f"{self.base}/watch_state/pull.json")
+        self.assertEqual(status, 200)
+        self.assertEqual(
+            sorted(body["watched"]["episodes"]),
+            ["tt0903747:2:1", "tt0903747:3:7", "tt0903747:3:8"],
+        )
+        self.assertEqual(body["watched"]["counts"]["tt0903747"], {"watched": 3, "total": 0})
+        self.assertEqual(body["watched"]["nextUp"][0]["videoId"], "tt0903747:2:1")
+        self.assertEqual(body["watched"]["nextUp"][0]["at"], AT + 200)
+
+    def test_pull_dropped_show_with_plays_appears_in_both(self):
+        self.connect_viewer("")
+        self.fake.seed_history_episode(SHOW_IDS, 1, 1, AT)
+        self.fake.seed_hidden("dropped", SHOW_IDS, AT + 50)
+        status, body = http("GET", f"{self.base}/watch_state/pull.json")
+        self.assertEqual(status, 200)
+        self.assertEqual(body["watched"]["episodes"], ["tt0903747:1:1"])
+        self.assertIn("tt0903747", body["watched"]["dropped"])
+        self.assertIn("tmdb:1396", body["watched"]["dropped"])
+        self.assertIn("tvdb:81189", body["watched"]["dropped"])
+
+    def test_pull_nextup_at_season_finale(self):
+        self.connect_viewer("")
+        self.fake.seed_history_episode(SHOW_IDS, 3, 11, AT)
+        self.fake.seed_history_episode(SHOW_IDS, 3, 12, AT + 100)
+        status, body = http("GET", f"{self.base}/watch_state/pull.json")
+        self.assertEqual(status, 200)
+        self.assertEqual(body["watched"]["nextUp"][0]["videoId"], "tt0903747:3:12")
+        self.assertEqual(body["watched"]["nextUp"][0]["season"], 3)
+        self.assertEqual(body["watched"]["nextUp"][0]["episode"], 12)
+
+    def test_pull_watchlist_over_250_items_uses_two_pages(self):
+        self.connect_viewer("")
+        for i in range(260):
+            self.fake.seed_watchlist("movie", {"imdb": f"tt5{i:06d}"}, AT - i)
+        status, body = http("GET", f"{self.base}/watch_state/pull.json")
+        self.assertEqual(status, 200)
+        self.assertEqual(len(body["watchlist"]), 260)
+        pages = [
+            c["query"].get("page")
+            for c in self.fake.calls
+            if c["method"] == "GET" and c["path"] == "/sync/watchlist/movies/rank/asc"
+        ]
+        self.assertEqual(pages, [["1"], ["2"]])
+
+    def test_pull_tmdb_only_show_uses_tmdb_space(self):
+        self.connect_viewer("")
+        self.fake.seed_history_episode({"tmdb": "1396"}, 3, 7, AT)
+        status, body = http("GET", f"{self.base}/watch_state/pull.json")
+        self.assertEqual(status, 200)
+        self.assertEqual(body["watched"]["episodes"], ["tmdb:1396:3:7"])
+        self.assertEqual(set(body["watched"]["counts"].keys()), {"tmdb:1396"})
+        self.assertEqual(body["watched"]["nextUp"][0]["metaId"], "tmdb:1396")
+
+    def test_pull_version_changes_on_watched_activity_and_is_stable_otherwise(self):
+        self.connect_viewer("")
+        _status, body = http("GET", f"{self.base}/watch_state/pull.json")
+        first = body["version"]
+        _status, body = http("GET", f"{self.base}/watch_state/pull.json")
+        self.assertEqual(body["version"], first)
+        self.push(self.played_movie(event_id="v|change"), type_="movie", path_id="tt0111161")
+        self.process()
+        _status, body = http("GET", f"{self.base}/watch_state/pull.json")
+        self.assertNotEqual(body["version"], first)
+        second = body["version"]
+        _status, body = http("GET", f"{self.base}/watch_state/pull.json")
+        self.assertEqual(body["version"], second)
+
+    def test_pull_midseason_playback_item(self):
+        self.connect_viewer("")
+        for episode in range(1, 5):
+            self.fake.seed_history_episode(SHOW_IDS, 3, episode, AT + episode)
+        self.fake.playback = [
+            {
+                "type": "episode",
+                "progress": 30.0,
+                "paused_at": unix_to_iso(AT + 1000),
+                "id": 9,
+                "show": {"ids": dict(SHOW_IDS)},
+                "episode": {"season": 3, "number": 5},
+            }
+        ]
+        status, body = http("GET", f"{self.base}/watch_state/pull.json")
+        self.assertEqual(status, 200)
+        self.assertEqual(body["items"][0]["videoId"], "tt0903747:3:5")
+        self.assertEqual(body["items"][0]["progressPercent"], 30.0)
+        self.assertEqual(body["watched"]["counts"]["tt0903747"], {"watched": 4, "total": 0})
+
     def test_drop_changes_version_and_appears_in_pull(self):
         self.connect_viewer("")
         _status, body = http("GET", f"{self.base}/watch_state/pull.json")
