@@ -1,18 +1,29 @@
-FROM python:3.13-slim
+FROM ghcr.io/astral-sh/uv:bookworm AS builder
+ENV UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy
 
-RUN useradd --create-home --uid 10001 tracker \
-    && mkdir -p /data \
-    && chown tracker:tracker /data
+ENV UV_NO_DEV=1
+ENV UV_PYTHON_INSTALL_DIR=/python
+ENV UV_PYTHON_PREFERENCE=only-managed
 
 WORKDIR /app
-COPY aiostreams_trakt_addon /app/aiostreams_trakt_addon
 
-USER tracker
-ENV DATA_DIR=/data PORT=8787
-VOLUME /data
-EXPOSE 8787
+COPY .python-version ./
 
-HEALTHCHECK --interval=30s --timeout=5s --start-period=10s \
-    CMD python3 -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8787/healthz')" || exit 1
+RUN uv python install
 
-CMD ["python3", "-m", "aiostreams_trakt_addon"]
+COPY pyproject.toml uv.lock ./
+
+RUN uv sync --no-dev --locked --no-install-project
+COPY . /app
+RUN uv sync --no-dev --locked
+
+FROM debian:bookworm-slim
+
+COPY --from=builder /python /python
+COPY --from=builder /app /app
+
+ENV PATH="/app/.venv/bin:$PATH"
+
+WORKDIR /app
+
+ENTRYPOINT [ "aiostreams-trakt-addon" ]

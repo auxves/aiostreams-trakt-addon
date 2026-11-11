@@ -1,4 +1,8 @@
-PUSH_EVENTS = [
+from typing import Any
+
+from . import __version__
+
+PUSH_EVENTS: list[str] = [
     "start",
     "pause",
     "stop",
@@ -13,12 +17,14 @@ PUSH_EVENTS = [
 ]
 
 
-def build_manifest():
+def build_manifest() -> dict[str, Any]:
     return {
         "id": "community.aiostreams-trakt-addon",
-        "version": "1.0.0",
+        "version": __version__,
         "name": "Trakt Addon for AIOStreams",
-        "description": "Syncs AIOStreams watch state to Trakt: scrobbles, history, watchlist, drops and ratings.",
+        "description": (
+            "Syncs AIOStreams watch state to Trakt: scrobbles, history, watchlist, drops, ratings."
+        ),
         "types": ["movie", "series"],
         "resources": [
             {

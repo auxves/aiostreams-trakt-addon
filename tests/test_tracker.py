@@ -64,7 +64,12 @@ class FakeTrakt:
                 raw = self.rfile.read(length) if length else b""
                 body = json.loads(raw.decode()) if raw else None
                 outer.calls.append(
-                    {"method": method, "path": path, "body": body, "auth": self.headers.get("Authorization")}
+                    {
+                        "method": method,
+                        "path": path,
+                        "body": body,
+                        "auth": self.headers.get("Authorization"),
+                    }
                 )
                 status, payload = outer.handle(method, path, body)
                 self._reply(status, payload)
@@ -149,7 +154,9 @@ class FakeTrakt:
 
 def http(method, url, body=None):
     data = json.dumps(body).encode() if body is not None else None
-    req = urllib.request.Request(url, data=data, method=method, headers={"Content-Type": "application/json"})
+    req = urllib.request.Request(
+        url, data=data, method=method, headers={"Content-Type": "application/json"}
+    )
     try:
         with urllib.request.urlopen(req, timeout=10) as resp:
             raw = resp.read()
@@ -195,7 +202,9 @@ class TrackerTestCase(unittest.TestCase):
 
     def connect_viewer(self, viewer="", access="at1", refresh="rt1", expires=None):
         self.app.store.ensure_viewer(viewer)
-        self.app.store.save_tokens(viewer, access, refresh, expires if expires is not None else int(time.time()) + 86400)
+        self.app.store.save_tokens(
+            viewer, access, refresh, expires if expires is not None else int(time.time()) + 86400
+        )
         self.app.store.save_identity(viewer, "arno", "arno")
 
     def push(self, event, viewer=None, type_="series", path_id="tt0903747:3:7"):
@@ -219,7 +228,13 @@ class ManifestTests(TrackerTestCase):
         self.assertEqual(body["types"], ["movie", "series"])
         self.assertEqual(
             body["resources"],
-            [{"name": "watch_state", "types": ["movie", "series"], "idPrefixes": ["tt", "tmdb:", "tvdb:"]}],
+            [
+                {
+                    "name": "watch_state",
+                    "types": ["movie", "series"],
+                    "idPrefixes": ["tt", "tmdb:", "tvdb:"],
+                }
+            ],
         )
         self.assertEqual(
             body["watchState"],
@@ -227,10 +242,28 @@ class ManifestTests(TrackerTestCase):
                 "version": 2,
                 "viewers": True,
                 "push": {
-                    "events": ["start", "pause", "stop", "played", "unplayed", "watchlisted", "unwatchlisted", "dropped", "undropped", "rated", "unrated"],
+                    "events": [
+                        "start",
+                        "pause",
+                        "stop",
+                        "played",
+                        "unplayed",
+                        "watchlisted",
+                        "unwatchlisted",
+                        "dropped",
+                        "undropped",
+                        "rated",
+                        "unrated",
+                    ],
                     "bulk": True,
                 },
-                "pull": {"items": True, "watched": True, "watchlist": True, "ratings": True, "ttlSeconds": 300},
+                "pull": {
+                    "items": True,
+                    "watched": True,
+                    "watchlist": True,
+                    "ratings": True,
+                    "ttlSeconds": 300,
+                },
             },
         )
 
@@ -272,7 +305,11 @@ class PushTests(TrackerTestCase):
         thread.start()
         try:
             port = server.server_address[1]
-            status, _ = http("POST", f"http://127.0.0.1:{port}/k2/watch_state/push/series/tt0903747:3:7.json", self.stop_event())
+            status, _ = http(
+                "POST",
+                f"http://127.0.0.1:{port}/k2/watch_state/push/series/tt0903747:3:7.json",
+                self.stop_event(),
+            )
             self.assertEqual(status, 401)
             status, body = http("GET", f"http://127.0.0.1:{port}/healthz")
             self.assertEqual(status, 200)
@@ -350,8 +387,18 @@ class PushTests(TrackerTestCase):
         self.assertEqual(len(self.app.store.ledger_rows("", "movie:tt0111161")), 1)
         foreign_at = AT - 86400 * 30
         self.fake.history_movies = [
-            {"id": 111, "watched_at": unix_to_iso(AT), "type": "movie", "movie": {"ids": MOVIE_IDS}},
-            {"id": 222, "watched_at": unix_to_iso(foreign_at), "type": "movie", "movie": {"ids": MOVIE_IDS}},
+            {
+                "id": 111,
+                "watched_at": unix_to_iso(AT),
+                "type": "movie",
+                "movie": {"ids": MOVIE_IDS},
+            },
+            {
+                "id": 222,
+                "watched_at": unix_to_iso(foreign_at),
+                "type": "movie",
+                "movie": {"ids": MOVIE_IDS},
+            },
         ]
         unplayed = dict(played)
         unplayed["id"] = "m|tt0111161|unplayed|1757449999000"
@@ -492,6 +539,11 @@ class ConnectTests(TrackerTestCase):
         status, body = http("GET", f"{self.base}/connect/status?viewer=sam")
         self.assertEqual(body["status"], "pending")
         self.fake.device_approved = True
+        # The fake returns interval=0, which the server clamps to >= 1s, so
+        # backdate the last poll to simulate the interval elapsing.
+        self.app.store._write(
+            "UPDATE pending_devices SET last_poll_at = 0 WHERE viewer = ?", ("sam",)
+        )
         status, body = http("GET", f"{self.base}/connect/status?viewer=sam")
         self.assertEqual(body["status"], "connected")
         self.assertEqual(body["username"], "arno")
@@ -503,7 +555,11 @@ class ConnectTests(TrackerTestCase):
 class PullTests(TrackerTestCase):
     def seed_pull_data(self):
         self.fake.watched_movies = [
-            {"plays": 1, "last_watched_at": unix_to_iso(AT), "movie": {"title": "Shawshank", "ids": dict(MOVIE_IDS)}}
+            {
+                "plays": 1,
+                "last_watched_at": unix_to_iso(AT),
+                "movie": {"title": "Shawshank", "ids": dict(MOVIE_IDS)},
+            }
         ]
         self.fake.watched_shows = [
             {
@@ -511,15 +567,22 @@ class PullTests(TrackerTestCase):
                 "last_watched_at": unix_to_iso(AT),
                 "show": {"title": "Breaking Bad", "ids": dict(SHOW_IDS)},
                 "seasons": [
-                    {"number": 3, "episodes": [
-                        {"number": 7, "plays": 1, "last_watched_at": unix_to_iso(AT)},
-                        {"number": 8, "plays": 1, "last_watched_at": unix_to_iso(AT - 100)},
-                    ]}
+                    {
+                        "number": 3,
+                        "episodes": [
+                            {"number": 7, "plays": 1, "last_watched_at": unix_to_iso(AT)},
+                            {"number": 8, "plays": 1, "last_watched_at": unix_to_iso(AT - 100)},
+                        ],
+                    }
                 ],
             }
         ]
         self.fake.watchlist_movies = [
-            {"listed_at": unix_to_iso(AT - 1000), "type": "movie", "movie": {"ids": dict(MOVIE_IDS)}}
+            {
+                "listed_at": unix_to_iso(AT - 1000),
+                "type": "movie",
+                "movie": {"ids": dict(MOVIE_IDS)},
+            }
         ]
         self.fake.ratings["movies"] = [
             {"rating": 9, "rated_at": unix_to_iso(AT - 2000), "movie": {"ids": dict(MOVIE_IDS)}}
@@ -549,8 +612,13 @@ class PullTests(TrackerTestCase):
         self.assertEqual(body["watched"]["nextUp"][0]["videoId"], "tt0903747:3:7")
         self.assertEqual(body["watched"]["nextUp"][0]["at"], AT)
         self.assertIn("tt0903747", body["watched"]["dropped"])
-        self.assertEqual(body["watchlist"], [{"type": "movie", "metaId": "tt0111161", "at": AT - 1000}])
-        self.assertEqual(body["ratings"], [{"type": "movie", "metaId": "tt0111161", "rating": 9, "at": AT - 2000}])
+        self.assertEqual(
+            body["watchlist"], [{"type": "movie", "metaId": "tt0111161", "at": AT - 1000}]
+        )
+        self.assertEqual(
+            body["ratings"],
+            [{"type": "movie", "metaId": "tt0111161", "rating": 9, "at": AT - 2000}],
+        )
         self.assertEqual(len(body["items"]), 1)
         self.assertEqual(body["items"][0]["videoId"], "tt0903747:3:11")
         self.assertEqual(body["items"][0]["progressPercent"], 42.5)
@@ -558,30 +626,41 @@ class PullTests(TrackerTestCase):
         status, body = http("GET", f"{self.base}/watch_state/pull.json?since={version}")
         self.assertEqual(status, 200)
         self.assertEqual(body["version"], version)
-        self.assertNotIn("watched", body)
-        self.assertNotIn("watchlist", body)
-        self.assertNotIn("ratings", body)
+        # Since-matches-version returns a consistent shape with empty blocks.
+        self.assertIsNone(body["watched"])
+        self.assertEqual(body["watchlist"], [])
+        self.assertEqual(body["ratings"], [])
         self.assertIn("items", body)
 
-    def test_pull_upstream_failure_omits_blocks(self):
+    def test_pull_upstream_failure_returns_empty_blocks(self):
         self.connect_viewer("")
         self.seed_pull_data()
         self.fake.fail_reads.update(
-            {"/sync/watched/movies", "/sync/watched/shows", "/sync/watchlist/movies", "/sync/watchlist/shows",
-             "/sync/ratings/movies", "/sync/ratings/shows", "/sync/ratings/seasons", "/sync/ratings/episodes"}
+            {
+                "/sync/watched/movies",
+                "/sync/watched/shows",
+                "/sync/watchlist/movies",
+                "/sync/watchlist/shows",
+                "/sync/ratings/movies",
+                "/sync/ratings/shows",
+                "/sync/ratings/seasons",
+                "/sync/ratings/episodes",
+            }
         )
         status, body = http("GET", f"{self.base}/watch_state/pull.json")
         self.assertEqual(status, 200)
-        self.assertNotIn("watched", body)
-        self.assertNotIn("watchlist", body)
-        self.assertNotIn("ratings", body)
+        self.assertIsNone(body["watched"])
+        self.assertEqual(body["watchlist"], [])
+        self.assertEqual(body["ratings"], [])
         self.assertIn("items", body)
 
     def test_pull_without_connection_is_empty_and_safe(self):
         status, body = http("GET", f"{self.base}/watch_state/pull.json?viewer=ghost")
         self.assertEqual(status, 200)
         self.assertEqual(body["items"], [])
-        self.assertNotIn("watched", body)
+        self.assertIsNone(body["watched"])
+        self.assertEqual(body["watchlist"], [])
+        self.assertEqual(body["ratings"], [])
 
 
 if __name__ == "__main__":

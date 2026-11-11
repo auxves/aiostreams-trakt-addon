@@ -181,10 +181,63 @@
       const out = document.getElementById("out");
       const btn = document.getElementById("start");
       let viewer = "";
-      function show(msg, cls) {
-        out.className = "show" + (cls ? " " + cls : "");
-        out.innerHTML = msg;
+      let pollTimer = null;
+      let failures = 0;
+
+      function clear() {
+        out.className = "";
+        out.replaceChildren();
       }
+
+      function showText(text, cls) {
+        out.className = "show" + (cls ? " " + cls : "");
+        out.replaceChildren(document.createTextNode(text));
+      }
+
+      function showConnected(who) {
+        out.className = "show success";
+        out.replaceChildren(
+          document.createTextNode("✓ Connected as "),
+          Object.assign(document.createElement("strong"), { textContent: who }),
+          document.createTextNode(". You can close this tab."),
+        );
+      }
+
+      function showPending(url, code) {
+        out.className = "show";
+        out.replaceChildren();
+        out.append("Go to ");
+        const link = document.createElement("a");
+        link.textContent = url;
+        try {
+          const parsed = new URL(url, window.location.origin);
+          if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+            link.href = parsed.toString();
+          }
+        } catch (e) {
+          // Leave href unset for invalid URLs.
+        }
+        link.target = "_blank";
+        link.rel = "noopener";
+        out.append(link, " and enter:");
+        const codeEl = document.createElement("div");
+        codeEl.className = "code";
+        codeEl.textContent = code;
+        out.append(codeEl, "Waiting for approval…");
+      }
+
+      function stopPolling() {
+        if (pollTimer !== null) {
+          clearTimeout(pollTimer);
+          pollTimer = null;
+        }
+      }
+
+      function schedulePoll(delay) {
+        stopPolling();
+        pollTimer = setTimeout(poll, delay);
+      }
+
       async function poll() {
         let res;
         try {
@@ -192,26 +245,38 @@
             "connect/status?viewer=" + encodeURIComponent(viewer),
           );
         } catch (e) {
-          show("Connection lost. Retrying&hellip;");
-          setTimeout(poll, 3000);
+          failures += 1;
+          showText("Connection lost. Retrying…");
+          schedulePoll(Math.min(3000 * failures, 30000));
           return;
         }
-        const data = await res.json();
+        let data;
+        try {
+          if (!res.ok) throw new Error("bad status " + res.status);
+          data = await res.json();
+        } catch (e) {
+          failures += 1;
+          if (failures > 10) {
+            showText(
+              "Lost contact with the addon. Press Connect to retry.",
+              "error",
+            );
+            btn.disabled = false;
+            btn.textContent = "Connect";
+            return;
+          }
+          schedulePoll(Math.min(3000 * failures, 30000));
+          return;
+        }
+        failures = 0;
         if (data.status === "connected") {
-          const who = data.username || viewer || "owner";
-          show(
-            "&#10003; Connected as <strong></strong>. You can close this tab.".replace(
-              "<strong></strong>",
-              "<strong>" + who.replace(/</g, "&lt;") + "</strong>",
-            ),
-            "success",
-          );
+          showConnected(data.username || viewer || "owner");
           btn.disabled = false;
           btn.textContent = "Connect";
           return;
         }
         if (data.status === "expired") {
-          show(
+          showText(
             "The code expired or was denied. Press Connect to start again.",
             "error",
           );
@@ -219,13 +284,14 @@
           btn.textContent = "Connect";
           return;
         }
-        setTimeout(poll, 3000);
+        schedulePoll(3000);
       }
       btn.addEventListener("click", async () => {
         viewer = document.getElementById("viewer").value.trim();
         btn.disabled = true;
         btn.textContent = "Waiting…";
-        show("Requesting a code from Trakt&hellip;");
+        failures = 0;
+        showText("Requesting a code from Trakt…");
         let res;
         try {
           res = await fetch("connect/start", {
@@ -234,35 +300,35 @@
             body: JSON.stringify({ viewer: viewer }),
           });
         } catch (e) {
-          show("Error: could not reach the addon.", "error");
+          showText("Error: could not reach the addon.", "error");
           btn.disabled = false;
           btn.textContent = "Connect";
           return;
         }
-        const data = await res.json();
+        let data;
+        try {
+          data = await res.json();
+        } catch (e) {
+          showText("Error: invalid response from the addon.", "error");
+          btn.disabled = false;
+          btn.textContent = "Connect";
+          return;
+        }
         if (!res.ok) {
-          show(
-            "Error: " + ((data.error || res.status) + "").replace(/</g, "&lt;"),
-            "error",
-          );
+          const detail =
+            data && data.error ? String(data.error) : String(res.status);
+          showText("Error: " + detail, "error");
           btn.disabled = false;
           btn.textContent = "Connect";
           return;
         }
-        const url = (
-          data.verification_url || "https://trakt.tv/activate"
-        ).replace(/</g, "&lt;");
-        const code = (data.user_code || "").replace(/</g, "&lt;");
-        show(
-          'Go to <a href="' +
-            url +
-            '" target="_blank" rel="noopener">' +
-            url +
-            '</a> and enter:<div class="code">' +
-            code +
-            "</div>Waiting for approval&hellip;",
-        );
-        setTimeout(poll, 3000);
+        const url =
+          typeof data.verification_url === "string" && data.verification_url
+            ? data.verification_url
+            : "https://trakt.tv/activate";
+        const code = typeof data.user_code === "string" ? data.user_code : "";
+        showPending(url, code);
+        schedulePoll(3000);
       });
     </script>
   </body>

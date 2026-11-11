@@ -90,17 +90,50 @@ Good to know:
 
 ## Environment
 
-| Variable | Required | Default | Meaning |
-| --- | --- | --- | --- |
-| `INSTALL_KEY` | yes | | A secret word in every addon URL. It guards the addon and acts as its credential, so use a long random string. |
-| `TRAKT_CLIENT_ID` | yes | | Your Trakt API app's client id. |
-| `TRAKT_CLIENT_SECRET` | no | | Your Trakt API app's client secret, for apps Trakt issued one. Standard apps have no secret; leave this unset for them. |
-| `DATA_DIR` | no | `./data` | Where the addon keeps its data between restarts. Point it at a persistent volume. |
-| `PORT` | no | `8787` | Listen port. |
-| `BASE_URL` | no | | The addon's public base URL, shown on the configure page. |
+| Variable              | Required | Default                | Meaning                                                                                                                 |
+| --------------------- | -------- | ---------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `INSTALL_KEY`         | yes      |                        | A secret word in every addon URL. It guards the addon and acts as its credential, so use a long random string.          |
+| `TRAKT_CLIENT_ID`     | yes      |                        | Your Trakt API app's client id.                                                                                         |
+| `TRAKT_CLIENT_SECRET` | no       |                        | Your Trakt API app's client secret, for apps Trakt issued one. Standard apps have no secret; leave this unset for them. |
+| `TRAKT_API_BASE`      | no       | `https://api.trakt.tv` | Override the Trakt API base URL (tests, proxies).                                                                       |
+| `DATA_DIR`            | no       | `./data`               | Where the addon keeps its data between restarts. Point it at a persistent volume.                                       |
+| `PORT`                | no       | `8787`                 | Listen port (1–65565). Invalid values fail fast at startup.                                                             |
+| `WORKER_POLL_SECONDS` | no       | `1`                    | Seconds between background worker passes. Must be >= 0.                                                                 |
 
 Data survives restarts: watch events that arrive while Trakt is
 unreachable stay queued on disk and sync once Trakt answers again.
+
+## Backup and restore
+
+All state lives in one SQLite file: `$DATA_DIR/tracker.sqlite3`
+(`/data/tracker.sqlite3` in Docker, backed by the
+`aiostreams-trakt-addon-data` volume). Back it up with:
+
+```
+docker compose stop aiostreams-trakt-addon
+docker run --rm -v aiostreams-trakt-addon-data:/data -v "$PWD":/backup \
+  alpine tar czf /backup/trakt-addon-backup.tar.gz -C /data .
+docker compose start aiostreams-trakt-addon
+```
+
+Restore by stopping the addon, extracting the archive into the
+volume, and starting again. The file also carries `-wal`/`-shm`
+companions while running; back up with the addon stopped so the
+checkpoint is complete.
+
+## Troubleshooting
+
+- **Addon needs a reconnect:** open the configure page and connect
+  again. This happens when Trakt tokens are revoked or expire
+  without a usable refresh token. Transient Trakt outages and rate
+  limits do _not_ trigger this; the addon backs off and retries.
+- **Code expired:** device codes last 10 minutes. Start the connect
+  flow again and approve promptly.
+- **Nothing syncs:** check `GET /healthz` — `trakt_configured` must
+  be true and `viewers_connected` must be at least 1. Then check the
+  container logs for `Trakt ... -> 4xx/5xx` warnings.
+- **Bad `PORT`/`WORKER_POLL_SECONDS`:** the addon exits at startup
+  with a clear error naming the variable. Fix the value and restart.
 
 ## Checking it works
 
@@ -125,10 +158,14 @@ unreachable stay queued on disk and sync once Trakt answers again.
 
 ## Development
 
-Run the test suite with:
+This repo is managed with [uv](https://docs.astral.sh/uv/). Python 3.11+
+is required (see `.python-version`).
 
 ```
-python3 -m unittest discover
+uv sync --extra dev   # install dev tools (ruff, mypy, pytest, coverage)
+uv run pytest         # run the test suite (no network, no Trakt account)
+uv run ruff check .   # lint
+uv run mypy aiostreams_trakt_addon  # type check
 ```
 
 The suite needs no network access and no Trakt account.

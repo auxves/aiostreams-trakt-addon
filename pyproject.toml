@@ -1,0 +1,57 @@
+[project]
+name = "aiostreams-trakt-addon"
+description = "Syncs AIOStreams watch state to Trakt: scrobbles, history, watchlist, drops and ratings."
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">= 3.11"
+dynamic = ["version"]
+dependencies = []
+
+[dependency-groups]
+dev = ["ruff>=0.8", "mypy>=1.13", "pytest>=8", "coverage>=7"]
+
+[project.scripts]
+aiostreams-trakt-addon = "aiostreams_trakt_addon.__main__:main"
+
+[build-system]
+requires = ["hatchling", "uv-dynamic-versioning"]
+build-backend = "hatchling.build"
+
+[tool.hatch.version]
+source = "uv-dynamic-versioning"
+
+# [tool.hatch.build.targets.wheel]
+# packages = ["aiostreams_trakt_addon"]
+
+[tool.ruff]
+target-version = "py311"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]
+ignore = ["SIM108"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["E501"]
+
+[tool.mypy]
+python_version = "3.11"
+strict = true
+warn_unused_ignores = true
+show_error_codes = true
+[[tool.mypy.overrides]]
+module = "tests.*"
+ignore_errors = false
+disallow_untyped_defs = false
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+
+[tool.coverage.run]
+source = ["aiostreams_trakt_addon"]
+branch = true
+
+[tool.coverage.report]
+fail_under = 70
+show_missing = true
