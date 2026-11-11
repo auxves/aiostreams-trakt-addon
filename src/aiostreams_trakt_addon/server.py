@@ -16,9 +16,11 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 from .config import Config
 from .manifest import build_manifest
+from .pull import PullService
+from .push import PushService
 from .store import Store, now_seconds
-from .sync import SyncService
 from .trakt import TraktClient, TraktError
+from .writes import TraktWrites
 
 log = logging.getLogger("aiostreams_trakt_addon")
 
@@ -38,14 +40,18 @@ def load_configure_html() -> str:
 
 
 class App:
-    """Wires config, store, Trakt client, sync service, and worker thread."""
+    """Wires config, store, Trakt client, push/pull services, and worker thread."""
 
     def __init__(self, config: Config) -> None:
         self.config = config
         self.store = Store(config.data_dir)
         self.client = TraktClient(config, self.store)
-        self.sync = SyncService(config, self.store, self.client)
+        self.writes = TraktWrites(self.store, self.client)
+        self.push = PushService(self.store, self.writes)
+        self.pull = PullService(config, self.store, self.client)
         self._worker_stop = threading.Event()
+        self._job_event = threading.Event()
+        self.store.wake = self._job_event.set
         self._worker_thread: threading.Thread | None = None
         self._configure_html: str | None = None
 
@@ -62,13 +68,18 @@ class App:
     def _worker_loop(self) -> None:
         while not self._worker_stop.is_set():
             try:
-                self.sync.process_due_jobs()
+                processed = self.push.process_due_jobs()
             except Exception:
                 log.exception("worker pass failed")
-            self._worker_stop.wait(self.config.worker_poll_seconds)
+                processed = 0
+            if processed:
+                continue
+            self._job_event.wait(timeout=min(self.config.worker_poll_seconds, 0.5))
+            self._job_event.clear()
 
     def stop_worker(self) -> None:
         self._worker_stop.set()
+        self._job_event.set()
         if self._worker_thread is not None:
             self._worker_thread.join(timeout=5)
             self._worker_thread = None
@@ -144,16 +155,7 @@ class App:
             return {"status": "pending"}
         self.store.clear_pending_device(viewer)
         try:
-            me = self.client.call(viewer, "GET", "/users/me")
-            username: str | None = None
-            slug: str | None = None
-            if isinstance(me, dict):
-                raw_username = me.get("username")
-                username = raw_username if isinstance(raw_username, str) else None
-                ids = me.get("ids")
-                if isinstance(ids, dict):
-                    raw_slug = ids.get("slug")
-                    slug = raw_slug if isinstance(raw_slug, str) else None
+            username, slug = self.client.identity(viewer)
             self.store.save_identity(viewer, username, slug)
         except Exception:
             log.exception("could not read Trakt identity for viewer %s", viewer)
@@ -256,7 +258,7 @@ def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
                 viewer = (query.get("viewer") or [""])[0]
                 since_values = query.get("since") or []
                 since = since_values[0] if since_values else None
-                self._send(200, app.sync.pull_answer(viewer, since))
+                self._send(200, app.pull.pull_answer(viewer, since))
             else:
                 self._not_found()
 
