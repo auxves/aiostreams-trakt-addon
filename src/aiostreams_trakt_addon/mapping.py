@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
 from typing import Any
 
 JsonDict = dict[str, Any]
@@ -87,6 +88,15 @@ def parse_retry_after(value: Any) -> int | None:
                 return max(0, int(float(match.group(1))))
             except ValueError:
                 return None
+        try:
+            when = parsedate_to_datetime(value)
+        except (TypeError, ValueError):
+            return None
+        if when is None:
+            return None
+        if when.tzinfo is None:
+            when = when.replace(tzinfo=UTC)
+        return max(0, int(when.timestamp() - datetime.now(UTC).timestamp()))
     return None
 
 

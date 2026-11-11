@@ -330,21 +330,16 @@ def run(config: Config) -> None:
     app = App(config)
     app.start_worker()
     server = ThreadingHTTPServer(("0.0.0.0", config.port), make_handler(app))
-    # Idle HTTP/1.1 keep-alive connections would otherwise pin non-daemon
-    # handler threads and block process exit.
+    # Idle keep-alive connections would otherwise pin handler threads and block exit.
     server.daemon_threads = True
     log.info(
-        "trakt tracker listening on port %s (trakt_configured=%s)",
+        "Trakt Addon for AIOStreams listening on port %s (trakt_configured=%s)",
         config.port,
         config.trakt_configured,
     )
 
     def _shutdown(signum: int, _frame: Any) -> None:
-        # NOTE: do NOT call server.shutdown() here. It blocks until
-        # serve_forever() returns, but serve_forever() runs in this same
-        # thread, so that deadlocks (log prints, process never exits).
-        # Raising KeyboardInterrupt unwinds the serve loop instead;
-        # cleanup happens in the finally block below.
+        # server.shutdown() here would deadlock: serve_forever runs on this thread.
         log.info("received signal %s, shutting down", signum)
         raise KeyboardInterrupt
 

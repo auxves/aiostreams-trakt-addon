@@ -155,52 +155,32 @@ class TraktClient:
                     },
                 )
             except TraktError as err:
-                # Only revoked/expired grants require a manual reconnect.
-                # Rate limits and server errors are transient: let the caller
-                # back off and retry instead of bricking the viewer.
+                # Only a rejected grant needs a reconnect; 429 and 5xx stay transient.
                 if self._is_invalid_grant(err):
                     self._store.mark_needs_reconnect(viewer)
                     raise NeedsReconnect(f"viewer {viewer!r} token refresh failed") from err
                 raise
             if not isinstance(data, dict):
                 raise TraktError(0, "Trakt token refresh returned non-JSON body")
-            try:
-                access_token: str = data["access_token"]
-                refresh_token: str = data["refresh_token"]
-                expires_in = int(data["expires_in"])
-            except (KeyError, TypeError, ValueError):
-                raise TraktError(0, "Trakt token refresh response missing fields") from None
-            created = data.get("created_at") or int(time.time())
-            try:
-                created_at = int(created)
-            except (TypeError, ValueError):
-                created_at = int(time.time())
-            self._store.save_tokens(
-                viewer,
-                access_token,
-                refresh_token,
-                created_at + expires_in,
-            )
-            return access_token
+            return self._persist_tokens(viewer, data)
 
-    def save_device_tokens(self, viewer: str, data: JsonDict) -> None:
+    def _persist_tokens(self, viewer: str, data: JsonDict) -> str:
         try:
             access_token: str = data["access_token"]
             refresh_token: str = data["refresh_token"]
             expires_in = int(data["expires_in"])
         except (KeyError, TypeError, ValueError):
-            raise TraktError(0, "Trakt device token response missing fields") from None
+            raise TraktError(0, "Trakt token response missing fields") from None
         created = data.get("created_at") or int(time.time())
         try:
             created_at = int(created)
         except (TypeError, ValueError):
             created_at = int(time.time())
-        self._store.save_tokens(
-            viewer,
-            access_token,
-            refresh_token,
-            created_at + expires_in,
-        )
+        self._store.save_tokens(viewer, access_token, refresh_token, created_at + expires_in)
+        return access_token
+
+    def save_device_tokens(self, viewer: str, data: JsonDict) -> None:
+        self._persist_tokens(viewer, data)
 
     def call(self, viewer: str, method: str, path: str, body: JsonDict | None = None) -> Any:
         data, _headers = self.call_full(viewer, method, path, body)

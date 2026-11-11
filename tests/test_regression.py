@@ -4,6 +4,8 @@ import os
 import sys
 import time
 import unittest
+from datetime import UTC, datetime, timedelta
+from email.utils import format_datetime
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
@@ -36,6 +38,14 @@ class RetryAfterTests(unittest.TestCase):
         self.assertIsNone(parse_retry_after(None))
         self.assertIsNone(parse_retry_after("soon"))
         self.assertIsNone(parse_retry_after(""))
+
+    def test_http_date_variants(self):
+        future = format_datetime(datetime.now(UTC) + timedelta(seconds=90))
+        parsed = parse_retry_after(future)
+        self.assertIsNotNone(parsed)
+        self.assertTrue(80 <= parsed <= 90)
+        past = format_datetime(datetime.now(UTC) - timedelta(seconds=90))
+        self.assertEqual(parse_retry_after(past), 0)
 
     def test_iso_to_unix_none_on_missing(self):
         self.assertIsNone(iso_to_unix(None))
