@@ -15,4 +15,4 @@ class Config:
 
     @property
     def trakt_configured(self):
-        return bool(self.trakt_client_id and self.trakt_client_secret)
+        return bool(self.trakt_client_id)

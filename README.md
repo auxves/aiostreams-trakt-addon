@@ -47,9 +47,10 @@ Good to know:
 - AIOStreams with watch state enabled (on by default).
 - A Trakt account.
 - Your own Trakt API app: create one at trakt.tv under Settings →
-  Your API Apps, and keep the client id and client secret for the
-  install step. Sign-in uses a device code and never redirects, but
-  the form requires a Redirect URI: enter exactly
+  Your API Apps, and keep the client id for the install step. Trakt
+  issues a client secret only on request, and the addon works with
+  or without one. Sign-in uses a device code and never redirects,
+  but the form requires a Redirect URI: enter exactly
   `urn:ietf:wg:oauth:2.0:oob`. Every other field can stay at its
   default.
 - Docker, or Python 3.11 or newer.
@@ -93,7 +94,7 @@ Good to know:
 | --- | --- | --- | --- |
 | `INSTALL_KEY` | yes | | A secret word in every addon URL. It guards the addon and acts as its credential, so use a long random string. |
 | `TRAKT_CLIENT_ID` | yes | | Your Trakt API app's client id. |
-| `TRAKT_CLIENT_SECRET` | yes | | Your Trakt API app's client secret. |
+| `TRAKT_CLIENT_SECRET` | no | | Your Trakt API app's client secret, for apps Trakt issued one. Standard apps have no secret; leave this unset for them. |
 | `DATA_DIR` | no | `./data` | Where the addon keeps its data between restarts. Point it at a persistent volume. |
 | `PORT` | no | `8787` | Listen port. |
 | `BASE_URL` | no | | The addon's public base URL, shown on the configure page. |

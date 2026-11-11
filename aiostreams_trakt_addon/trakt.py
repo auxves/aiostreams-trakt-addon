@@ -52,6 +52,12 @@ class TraktClient:
         except urllib.error.URLError as err:
             raise TraktError(0, f"Trakt {method} {path} network error: {err.reason}")
 
+    def _client_auth(self):
+        auth = {"client_id": self._config.trakt_client_id}
+        if self._config.trakt_client_secret:
+            auth["client_secret"] = self._config.trakt_client_secret
+        return auth
+
     def device_code(self):
         status, data, _ = self._raw(
             "POST", "/oauth/device/code", {"client_id": self._config.trakt_client_id}
@@ -62,11 +68,7 @@ class TraktClient:
         return self._raw(
             "POST",
             "/oauth/device/token",
-            {
-                "code": device_code,
-                "client_id": self._config.trakt_client_id,
-                "client_secret": self._config.trakt_client_secret,
-            },
+            {"code": device_code, **self._client_auth()},
         )
 
     def _refresh_lock(self, viewer):
@@ -89,9 +91,8 @@ class TraktClient:
                     "/oauth/token",
                     {
                         "refresh_token": row["refresh_token"],
-                        "client_id": self._config.trakt_client_id,
-                        "client_secret": self._config.trakt_client_secret,
                         "grant_type": "refresh_token",
+                        **self._client_auth(),
                     },
                 )
             except TraktError:

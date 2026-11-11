@@ -4,7 +4,7 @@ services:
     environment:
       INSTALL_KEY: "replace-with-a-long-random-string"
       TRAKT_CLIENT_ID: "your-trakt-app-client-id"
-      TRAKT_CLIENT_SECRET: "your-trakt-app-client-secret"
+      TRAKT_CLIENT_SECRET: ""
       BASE_URL: "https://tracker.example.com"
     ports:
       - "8787:8787"

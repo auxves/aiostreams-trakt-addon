@@ -450,6 +450,41 @@ class PushTests(TrackerTestCase):
 
 
 class ConnectTests(TrackerTestCase):
+    def test_device_flow_and_refresh_without_client_secret(self):
+        app = self.make_app(
+            {
+                "INSTALL_KEY": "testkey",
+                "TRAKT_CLIENT_ID": "cid",
+                "TRAKT_API_BASE": self.fake.base,
+                "DATA_DIR": tempfile.mkdtemp(),
+                "WORKER_POLL_SECONDS": "0.05",
+            }
+        )
+        server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(app))
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            base = f"http://127.0.0.1:{server.server_address[1]}/testkey"
+            status, body = http("GET", f"http://127.0.0.1:{server.server_address[1]}/healthz")
+            self.assertTrue(body["trakt_configured"])
+            status, body = http("POST", f"{base}/connect/start", {"viewer": "sam"})
+            self.assertEqual(status, 200)
+            self.fake.device_approved = True
+            status, body = http("GET", f"{base}/connect/status?viewer=sam")
+            self.assertEqual(body["status"], "connected")
+            token_calls = self.fake.calls_to("POST", "/oauth/device/token")
+            self.assertEqual(len(token_calls), 1)
+            self.assertNotIn("client_secret", token_calls[0]["body"])
+            app.store.save_tokens("sam", "at1", "rt1", int(time.time()) - 10)
+            app.client.call("sam", "GET", "/sync/playback")
+            refreshes = self.fake.calls_to("POST", "/oauth/token")
+            self.assertEqual(len(refreshes), 1)
+            self.assertNotIn("client_secret", refreshes[0]["body"])
+            self.assertEqual(app.store.get_viewer("sam")["refresh_token"], "rt2")
+        finally:
+            server.shutdown()
+            server.server_close()
+
     def test_device_flow(self):
         status, body = http("POST", f"{self.base}/connect/start", {"viewer": "sam"})
         self.assertEqual(status, 200)
