@@ -1,0 +1,322 @@
+"""Pull assembly: builds the watch_state pull answer from Trakt reads."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
+from typing import Any
+
+from . import mapping
+from .config import Config
+from .mapping import Ids, JsonDict
+from .store import Store
+from .trakt import NeedsReconnect, TraktClient, TraktError
+
+log = logging.getLogger("aiostreams_trakt_addon")
+
+PULL_FORMAT_EPOCH = 1
+
+
+def _stamp(shaped: JsonDict, source: JsonDict, key: str) -> JsonDict:
+    at = mapping.iso_to_unix(source.get(key))
+    if at is not None:
+        shaped["at"] = at
+    return shaped
+
+
+def _entry_ids(entry: JsonDict, key: str) -> Ids:
+    media = entry.get(key)
+    if not isinstance(media, dict):
+        return Ids()
+    return Ids.from_raw(media.get("ids"))
+
+
+class PullService:
+    def __init__(self, config: Config, store: Store, client: TraktClient) -> None:
+        self._config = config
+        self._store = store
+        self._client = client
+
+    def pull_answer(self, viewer: str, since: str | None) -> JsonDict:
+        row = self._store.get_viewer(viewer)
+        if row is None or not row.access_token or row.needs_reconnect:
+            return {"version": "trakt:none", "items": []}
+        if not self._config.trakt_configured:
+            return {"version": "trakt:none", "items": []}
+        try:
+            version = self._pull_version(viewer)
+        except (TraktError, NeedsReconnect) as err:
+            log.warning("pull version failed for viewer %s: %s", viewer, err)
+            cache = self._store.get_pull_cache(viewer)
+            fallback = cache.version if cache else "trakt:unknown"
+            return {"version": fallback, "items": self._pull_items(viewer)}
+        items = self._pull_items(viewer)
+        if since is not None and since == version:
+            return {"version": version, "items": items}
+        cache = self._store.get_pull_cache(viewer)
+        if cache and cache.version == version:
+            blocks = cache.blocks
+        else:
+            blocks = self._pull_blocks(viewer)
+            if all(key in blocks for key in ("watched", "watchlist", "ratings")):
+                self._store.save_pull_cache(viewer, version, blocks)
+        answer: JsonDict = {"version": version, "items": items}
+        answer.update(blocks)
+        return answer
+
+    def _pull_version(self, viewer: str) -> str:
+        data = self._client.call(viewer, "GET", "/sync/last_activities") or {}
+        if not isinstance(data, dict):
+            data = {}
+        # The epoch moves the version when the pull construction changes, so a
+        # deployed fix re-imports once instead of matching the stale digest.
+        raw = f"trakt|{PULL_FORMAT_EPOCH}|" + json.dumps(data, sort_keys=True)
+        return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:24]
+
+    def _pull_items(self, viewer: str) -> list[JsonDict]:
+        try:
+            entries = self._client.get_all(viewer, "/sync/playback")
+        except (TraktError, NeedsReconnect):
+            return []
+        items: list[JsonDict] = []
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            item = self._playback_item(entry)
+            if item is not None:
+                items.append(item)
+        items.sort(key=lambda item: item.get("at") or 0, reverse=True)
+        return items
+
+    def _playback_item(self, entry: JsonDict) -> JsonDict | None:
+        progress = mapping.as_float(entry.get("progress"))
+        if progress is None:
+            return None
+        kind = entry.get("type")
+        if kind == "movie":
+            base = _entry_ids(entry, "movie").base
+            if base is None:
+                return None
+            item: JsonDict = {
+                "type": "movie",
+                "metaId": base,
+                "videoId": base,
+                "progressPercent": progress,
+                "played": False,
+            }
+        elif kind == "episode":
+            base = _entry_ids(entry, "show").base
+            if base is None:
+                return None
+            episode = entry.get("episode")
+            season = episode.get("season") if isinstance(episode, dict) else None
+            number = episode.get("number") if isinstance(episode, dict) else None
+            if not isinstance(season, int) or not isinstance(number, int):
+                return None
+            item = {
+                "type": "series",
+                "metaId": base,
+                "videoId": f"{base}:{season}:{number}",
+                "season": season,
+                "episode": number,
+                "progressPercent": progress,
+                "played": False,
+            }
+        else:
+            return None
+        paused = mapping.iso_to_unix(entry.get("paused_at"))
+        if paused is not None:
+            item["at"] = paused
+        return item
+
+    def _pull_blocks(self, viewer: str) -> JsonDict:
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            watched_future = pool.submit(self._pull_watched, viewer)
+            watchlist_future = pool.submit(self._pull_watchlist, viewer)
+            ratings_future = pool.submit(self._pull_ratings, viewer)
+            blocks: JsonDict = {}
+            watched = watched_future.result()
+            if watched is not None:
+                blocks["watched"] = watched
+            watchlist = watchlist_future.result()
+            if watchlist is not None:
+                blocks["watchlist"] = watchlist
+            ratings = ratings_future.result()
+            if ratings is not None:
+                blocks["ratings"] = ratings
+        return blocks
+
+    def _pull_watched(self, viewer: str) -> JsonDict | None:
+        try:
+            with ThreadPoolExecutor(max_workers=3) as pool:
+                movies_future = pool.submit(
+                    self._client.get_all, viewer, "/sync/watched/movies"
+                )
+                history_future = pool.submit(
+                    self._client.get_all, viewer, "/sync/history/episodes"
+                )
+                hidden_future = pool.submit(
+                    self._client.get_all, viewer, "/users/hidden/dropped"
+                )
+                movies = movies_future.result()
+                history = history_future.result()
+                hidden = hidden_future.result()
+        except (TraktError, NeedsReconnect):
+            return None
+        watched: JsonDict = {"movies": [], "episodes": [], "counts": {}, "nextUp": []}
+        for entry in movies:
+            if not isinstance(entry, dict):
+                continue
+            base = _entry_ids(entry, "movie").base
+            if base is not None:
+                watched["movies"].append(base)
+        shows: dict[Ids, dict[str, Any]] = {}
+        for entry in history:
+            if not isinstance(entry, dict):
+                continue
+            episode = entry.get("episode")
+            if not isinstance(episode, dict):
+                continue
+            season_no = mapping.as_int(episode.get("season"))
+            episode_no = mapping.as_int(episode.get("number"))
+            if season_no is None or episode_no is None:
+                continue
+            ids = _entry_ids(entry, "show")
+            base = ids.base
+            if base is None:
+                continue
+            group = shows.setdefault(ids, {"seen": set(), "last": None})
+            group["seen"].add((season_no, episode_no))
+            stamp = mapping.iso_to_unix(entry.get("watched_at")) or 0
+            candidate = (stamp, season_no, episode_no, f"{base}:{season_no}:{episode_no}")
+            if group["last"] is None or candidate > group["last"]:
+                group["last"] = candidate
+        for ids, group in shows.items():
+            base = ids.base
+            for season_no, episode_no in sorted(group["seen"]):
+                watched["episodes"].append(f"{base}:{season_no}:{episode_no}")
+            for form in ids.forms:
+                watched["counts"][form] = {"watched": len(group["seen"]), "total": 0}
+            last = group["last"]
+            if last is not None:
+                next_up: JsonDict = {
+                    "type": "series",
+                    "metaId": base,
+                    "videoId": last[3],
+                    "season": last[1],
+                    "episode": last[2],
+                }
+                if last[0]:
+                    next_up["at"] = last[0]
+                watched["nextUp"].append(next_up)
+        dropped: list[str] = []
+        for entry in hidden:
+            if not isinstance(entry, dict):
+                continue
+            dropped.extend(_entry_ids(entry, "show").forms)
+        watched["dropped"] = dropped
+        return watched
+
+    def _pull_watchlist(self, viewer: str) -> list[JsonDict] | None:
+        try:
+            movies = self._client.get_all(viewer, "/sync/watchlist/movies/rank/asc")
+            shows = self._client.get_all(viewer, "/sync/watchlist/shows/rank/asc")
+        except (TraktError, NeedsReconnect):
+            return None
+        out: list[JsonDict] = []
+        for entry in movies:
+            if not isinstance(entry, dict):
+                continue
+            base = _entry_ids(entry, "movie").base
+            if base is not None:
+                out.append(_stamp({"type": "movie", "metaId": base}, entry, "listed_at"))
+        for entry in shows:
+            if not isinstance(entry, dict):
+                continue
+            base = _entry_ids(entry, "show").base
+            if base is not None:
+                out.append(_stamp({"type": "series", "metaId": base}, entry, "listed_at"))
+        return out
+
+    def _pull_ratings(self, viewer: str) -> list[JsonDict] | None:
+        row = self._store.get_viewer(viewer)
+        username = row.username if row else None
+        if not username:
+            try:
+                username, slug = self._client.identity(viewer)
+            except (TraktError, NeedsReconnect):
+                return None
+            if username:
+                self._store.save_identity(viewer, username, slug)
+        if not username:
+            return None
+        try:
+            with ThreadPoolExecutor(max_workers=8) as pool:
+                movies_future = pool.submit(
+                    self._client.get_all, viewer, f"/users/{username}/ratings/movies"
+                )
+                shows_future = pool.submit(
+                    self._client.get_all, viewer, f"/users/{username}/ratings/shows"
+                )
+                episodes_future = pool.submit(
+                    self._client.get_all, viewer, f"/users/{username}/ratings/episodes"
+                )
+                season_futures = [
+                    pool.submit(
+                        self._client.get_all, viewer, f"/sync/ratings/seasons/{rating}"
+                    )
+                    for rating in range(1, 11)
+                ]
+                movies = movies_future.result()
+                shows = shows_future.result()
+                episodes = episodes_future.result()
+                seasons: list[Any] = []
+                for future in season_futures:
+                    seasons.extend(future.result())
+        except (TraktError, NeedsReconnect):
+            return None
+        out: list[JsonDict] = []
+        out.extend(_collect_ratings(movies, "movie", "movie", lambda entry, base: {}))
+        out.extend(_collect_ratings(shows, "series", "show", lambda entry, base: {}))
+        out.extend(_collect_ratings(seasons, "series", "show", _season_fields))
+        out.extend(_collect_ratings(episodes, "series", "show", _episode_fields))
+        return out
+
+
+def _season_fields(entry: JsonDict, base: str) -> JsonDict | None:
+    season = entry.get("season")
+    number = season.get("number") if isinstance(season, dict) else None
+    return {"season": number} if number is not None else None
+
+
+def _episode_fields(entry: JsonDict, base: str) -> JsonDict | None:
+    episode = entry.get("episode")
+    season_no = episode.get("season") if isinstance(episode, dict) else None
+    ep_no = episode.get("number") if isinstance(episode, dict) else None
+    if season_no is None or ep_no is None:
+        return None
+    return {"videoId": f"{base}:{season_no}:{ep_no}"}
+
+
+def _collect_ratings(
+    entries: list[Any],
+    kind: str,
+    media_key: str,
+    fields: Callable[[JsonDict, str], JsonDict | None],
+) -> list[JsonDict]:
+    out: list[JsonDict] = []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        base = _entry_ids(entry, media_key).base
+        if base is None:
+            continue
+        extra = fields(entry, base)
+        if extra is None:
+            continue
+        shaped = {"type": kind, "metaId": base, **extra, "rating": entry.get("rating")}
+        out.append(_stamp(shaped, entry, "rated_at"))
+    return out

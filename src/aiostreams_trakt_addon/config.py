@@ -1,0 +1,61 @@
+"""Typed configuration loaded from environment variables."""
+
+from __future__ import annotations
+
+import os
+from collections.abc import Mapping
+from dataclasses import dataclass
+
+
+class ConfigError(ValueError):
+    """Raised when an environment variable fails validation."""
+
+
+def _parse_port(raw: str) -> int:
+    try:
+        port = int(raw)
+    except ValueError:
+        raise ConfigError(f"PORT must be an integer, got {raw!r}") from None
+    if not 1 <= port <= 65535:
+        raise ConfigError(f"PORT must be between 1 and 65535, got {port}")
+    return port
+
+
+def _parse_poll_seconds(raw: str) -> float:
+    try:
+        seconds = float(raw)
+    except ValueError:
+        raise ConfigError(f"WORKER_POLL_SECONDS must be a number, got {raw!r}") from None
+    if seconds < 0:
+        raise ConfigError(f"WORKER_POLL_SECONDS must be >= 0, got {seconds}")
+    return seconds
+
+
+@dataclass(frozen=True)
+class Config:
+    """Runtime configuration for the addon."""
+
+    install_key: str = ""
+    trakt_client_id: str = ""
+    trakt_client_secret: str = ""
+    trakt_api_base: str = "https://api.trakt.tv"
+    data_dir: str = "./data"
+    port: int = 8787
+    worker_poll_seconds: float = 0.5
+
+    @classmethod
+    def from_env(cls, environ: Mapping[str, str] | None = None) -> Config:
+        env: Mapping[str, str] = os.environ if environ is None else environ
+        return cls(
+            install_key=env.get("INSTALL_KEY", ""),
+            trakt_client_id=env.get("TRAKT_CLIENT_ID", ""),
+            trakt_client_secret=env.get("TRAKT_CLIENT_SECRET", ""),
+            trakt_api_base=env.get("TRAKT_API_BASE", "https://api.trakt.tv").rstrip("/"),
+            data_dir=env.get("DATA_DIR", "./data"),
+            port=_parse_port(env.get("PORT", "8787")),
+            worker_poll_seconds=_parse_poll_seconds(env.get("WORKER_POLL_SECONDS", "0.5")),
+        )
+
+    @property
+    def trakt_configured(self) -> bool:
+        return bool(self.trakt_client_id)
