@@ -828,6 +828,10 @@ class AuthLifecycleTests(TrackerTestCase):
 
     def test_status_polls_respect_the_interval(self):
         self.start_connect("sam")
+        self.app.store._write(
+            "UPDATE pending_devices SET interval_seconds = 3600 WHERE viewer = ?",
+            ("sam",),
+        )
         _status, body = http("GET", f"{self.base}/connect/status?viewer=sam")
         self.assertEqual(body["status"], "pending")
         _status, body = http("GET", f"{self.base}/connect/status?viewer=sam")
