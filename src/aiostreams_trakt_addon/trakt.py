@@ -131,12 +131,19 @@ class TraktClient:
     def _is_invalid_grant(self, err: TraktError) -> bool:
         return err.status in (400, 401)
 
-    def refresh(self, viewer: str) -> str:
+    def refresh(self, viewer: str, force: bool = False) -> str:
         with self._refresh_lock(viewer):
             row = self._store.get_viewer(viewer)
             if row is None or not row["refresh_token"]:
                 self._store.mark_needs_reconnect(viewer)
                 raise NeedsReconnect(f"viewer {viewer!r} has no refresh token")
+            if not force and row["access_token"]:
+                try:
+                    expires_at = int(row["expires_at"])
+                except (TypeError, ValueError):
+                    expires_at = 0
+                if expires_at > int(time.time()) + REFRESH_SKEW_SECONDS:
+                    return str(row["access_token"])
             try:
                 _status, data, _headers = self._raw(
                     "POST",
@@ -218,7 +225,7 @@ class TraktClient:
         except TraktError as err:
             if err.status != 401:
                 raise
-        token = self.refresh(viewer)
+        token = self.refresh(viewer, force=True)
         _status, data, headers = self._raw(method, path, body, access_token=token)
         return data, headers
 

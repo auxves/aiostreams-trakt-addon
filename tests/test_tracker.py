@@ -681,6 +681,148 @@ class ConnectTests(TrackerTestCase):
             server.server_close()
 
 
+class ConcurrencyTests(TrackerTestCase):
+    def run_threads(self, count, fn):
+        errors = []
+
+        def wrapped(index):
+            try:
+                fn(index)
+            except Exception as err:
+                errors.append(err)
+
+        threads = [threading.Thread(target=wrapped, args=(i,)) for i in range(count)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(30)
+        self.assertEqual(errors, [])
+        self.assertFalse(any(thread.is_alive() for thread in threads))
+
+    def test_record_event_is_atomic_under_threads(self):
+        self.connect_viewer("")
+        event = self.played_movie(event_id="race|1")
+        results = []
+        self.run_threads(
+            16, lambda _i: results.append(self.app.store.record_event("", "race|1", event))
+        )
+        self.assertEqual(sum(1 for r in results if r), 1)
+        self.assertEqual(len(self.job_statuses()), 1)
+
+    def test_concurrent_refresh_makes_one_token_call(self):
+        self.connect_viewer("cc", expires=int(time.time()) - 10)
+        self.fake.refresh_delay = 0.3
+        self.run_threads(8, lambda _i: self.app.client.call("cc", "GET", "/sync/playback"))
+        self.assertEqual(len(self.fake.calls_to("POST", "/oauth/token")), 1)
+        self.assertEqual(self.app.store.get_viewer("cc")["refresh_token"], "rt2")
+
+    def test_parallel_pushes_from_multiple_viewers(self):
+        viewers = [f"v{i}" for i in range(4)]
+        for viewer in viewers:
+            self.connect_viewer(viewer)
+
+        def push_batch(index):
+            viewer = viewers[index]
+            for n in range(10):
+                status, _ = self.push(
+                    self.played_movie(event_id=f"{viewer}|{n}"),
+                    viewer=viewer,
+                    type_="movie",
+                    path_id="tt0111161",
+                )
+                self.assertEqual(status, 204)
+
+        self.run_threads(4, push_batch)
+        self.process()
+        self.assertEqual(self.job_statuses(), ["done"] * 40)
+        rows = self.app.store._conn().execute(
+            "SELECT viewer, COUNT(*) AS n FROM ledger GROUP BY viewer"
+        ).fetchall()
+        self.assertEqual({r["viewer"]: r["n"] for r in rows}, {v: 10 for v in viewers})
+
+    def test_restart_with_pending_jobs_drains_exactly_once(self):
+        self.connect_viewer("")
+        for n in range(5):
+            self.push(
+                self.played_movie(event_id=f"restart|{n}"),
+                type_="movie",
+                path_id="tt0111161",
+            )
+        env = {
+            "INSTALL_KEY": "testkey",
+            "TRAKT_CLIENT_ID": "cid",
+            "TRAKT_CLIENT_SECRET": "csecret",
+            "TRAKT_API_BASE": self.fake.base,
+            "DATA_DIR": self.tmp,
+            "WORKER_POLL_SECONDS": "0.05",
+        }
+        app2 = self.make_app(env)
+        try:
+            app2.push.process_due_jobs()
+        finally:
+            app2.close()
+        self.assertEqual(self.job_statuses(), ["done"] * 5)
+        self.assertEqual(len(self.fake.history), 5)
+        self.process()
+        self.assertEqual(len(self.fake.history), 5)
+
+    def test_pushes_while_worker_drains(self):
+        self.connect_viewer("")
+        stop = threading.Event()
+
+        def drain():
+            while not stop.is_set():
+                self.app.push.process_due_jobs()
+                time.sleep(0.01)
+
+        drainer = threading.Thread(target=drain, daemon=True)
+        drainer.start()
+
+        def push_batch(index):
+            for n in range(25):
+                status, _ = self.push(
+                    self.played_movie(event_id=f"drain|{index}|{n}"),
+                    type_="movie",
+                    path_id="tt0111161",
+                )
+                self.assertEqual(status, 204)
+
+        try:
+            self.run_threads(4, push_batch)
+        finally:
+            stop.set()
+            drainer.join(30)
+        self.process()
+        self.assertEqual(self.job_statuses(), ["done"] * 100)
+        self.assertEqual(len(self.fake.history), 100)
+
+    def test_redelivery_while_job_is_processing(self):
+        self.connect_viewer("")
+        entered = threading.Event()
+        release = threading.Event()
+        original = self.app.writes.history_add
+
+        def blocking(viewer, event, targets):
+            entered.set()
+            release.wait(10)
+            return original(viewer, event, targets)
+
+        self.app.writes.history_add = blocking
+        try:
+            self.push(self.played_movie(), type_="movie", path_id="tt0111161")
+            worker = threading.Thread(target=self.process, daemon=True)
+            worker.start()
+            self.assertTrue(entered.wait(5))
+            status, _ = self.push(self.played_movie(), type_="movie", path_id="tt0111161")
+            self.assertEqual(status, 204)
+            release.set()
+            worker.join(30)
+        finally:
+            self.app.writes.history_add = original
+        self.assertEqual(len(self.fake.history), 1)
+        self.assertEqual(self.job_statuses(), ["done"])
+
+
 class EdgeCaseTests(TrackerTestCase):
     def setUp(self):
         super().setUp()

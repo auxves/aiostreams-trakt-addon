@@ -197,6 +197,7 @@ class FakeTrakt:
         self.fail_paths: set[str] = set()
         self.device_approved = False
         self.refresh_fails = False
+        self.refresh_delay = 0.0
         self.username = "arno"
         self.slug = "arno"
         self.history: list[JsonDict] = []
@@ -403,6 +404,8 @@ class FakeTrakt:
                 "created_at": int(time.time()),
             }, None
         if method == "POST" and path == "/oauth/token":
+            if self.refresh_delay:
+                time.sleep(self.refresh_delay)
             if self.refresh_fails:
                 return 400, {"error": "invalid_grant"}, None
             self._token_counter += 1
