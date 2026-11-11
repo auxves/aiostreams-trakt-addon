@@ -117,7 +117,7 @@ class TrackerTestCase(unittest.TestCase):
         self.app.store.save_tokens(
             viewer, access, refresh, expires if expires is not None else int(time.time()) + 86400
         )
-        self.app.store.save_identity(viewer, "arno", "arno")
+        self.app.store.save_identity(viewer, "testuser", "testuser")
 
     def push(self, event, viewer=None, type_="series", path_id="tt0903747:3:7"):
         url = f"{self.base}/watch_state/push/{type_}/{path_id}.json"
@@ -672,9 +672,9 @@ class ConnectTests(TrackerTestCase):
         )
         status, body = http("GET", f"{self.base}/connect/status?viewer=sam")
         self.assertEqual(body["status"], "connected")
-        self.assertEqual(body["username"], "arno")
+        self.assertEqual(body["username"], "testuser")
         row = self.app.store.get_viewer("sam")
-        assert row.slug == "arno"
+        assert row.slug == "testuser"
         assert row.access_token == "at1"
         settings = self.fake.calls_to("GET", "/users/settings")
         self.assertEqual(len(settings), 1)
@@ -1134,7 +1134,7 @@ class FailureTests(TrackerTestCase):
         status, body = http("GET", f"{self.base}/watch_state/pull.json")
         self.assertIn("ratings", body)
         self.app.store._write("DELETE FROM pull_cache")
-        self.fake.fail_paths.add("/users/arno/ratings/movies")
+        self.fake.fail_paths.add("/users/testuser/ratings/movies")
         status, body = http("GET", f"{self.base}/watch_state/pull.json")
         self.assertEqual(status, 200)
         self.assertIn("watched", body)
@@ -1536,7 +1536,7 @@ class DiscoveryTests(TrackerTestCase):
                     {
                         "viewer": "",
                         "connected": True,
-                        "username": "arno",
+                        "username": "testuser",
                         "lastSeen": None,
                         "owner": True,
                         "deadJobs": 0,
@@ -1586,7 +1586,7 @@ class DiscoveryTests(TrackerTestCase):
                     {
                         "viewer": "new",
                         "connected": True,
-                        "username": "arno",
+                        "username": "testuser",
                         "lastSeen": 2000,
                         "owner": False,
                         "deadJobs": 0,
@@ -2224,7 +2224,7 @@ class ObservabilityTests(TrackerTestCase):
         self.assertEqual(len(owners), 1)
         self.assertEqual(owners[0]["viewer"], "")
         self.assertTrue(owners[0]["connected"])
-        self.assertEqual(owners[0]["username"], "arno")
+        self.assertEqual(owners[0]["username"], "testuser")
 
     def test_viewers_payload_dead_fields_and_recent_dead(self):
         self.connect_viewer("sam")
