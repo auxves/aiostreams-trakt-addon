@@ -4,16 +4,15 @@ from __future__ import annotations
 
 import json
 import logging
-from typing import Any
 
-from . import mapping
+from . import events, mapping
+from .events import Event
+from .mapping import JsonDict
 from .store import RowDict, Store, now_seconds
 from .trakt import NeedsReconnect, TraktError
 from .writes import TraktWrites
 
 log = logging.getLogger("aiostreams_trakt_addon")
-
-JsonDict = dict[str, Any]
 
 BACKOFF_SECONDS = [30, 120, 600, 3600, 21600]
 MAX_ATTEMPTS = 10
@@ -75,7 +74,7 @@ class PushService:
 
     def _handle_failure(self, job: RowDict, event: JsonDict, err: BaseException) -> None:
         status = getattr(err, "status", None)
-        if mapping.is_scrobble_job(event):
+        if events.is_scrobble(event):
             log.warning("dropping scrobble job %s after failure: %s", job["id"], err)
             self._store.kill_job(int(job["id"]), str(err))
             return
@@ -93,16 +92,14 @@ class PushService:
             delay = BACKOFF_SECONDS[min(attempts - 1, len(BACKOFF_SECONDS) - 1)]
         self._store.defer_job(int(job["id"]), attempts, now_seconds() + delay, str(err))
 
-    def handle_event(self, viewer: str, event: JsonDict) -> None:
-        if not isinstance(event, dict):
-            log.info("ignoring non-object event for viewer %s", viewer)
-            return
-        name = event.get("event")
-        ids = event.get("ids") or {}
+    def handle_event(self, viewer: str, payload: JsonDict) -> None:
+        name = payload.get("event")
+        ids = payload.get("ids") or {}
         if not isinstance(ids, dict):
             log.info("ignoring event %s for viewer %s: ids is not an object", name, viewer)
             return
-        if not mapping.usable_ids(ids):
+        event = Event.from_payload(payload)
+        if not event.ids.usable:
             log.info(
                 "skipping event %s for viewer %s: ids %s carry no imdb/tmdb/tvdb",
                 name,
@@ -115,14 +112,14 @@ class PushService:
         elif name == "pause":
             self._writes.scrobble(viewer, event, "pause")
         elif name == "stop":
-            if event.get("played"):
-                self._writes.history_add(viewer, event, [mapping.single_target(event)])
+            if event.played:
+                self._writes.history_add(viewer, event, [event.target])
             else:
                 self._writes.scrobble(viewer, event, "stop")
         elif name == "played":
-            self._writes.history_add(viewer, event, mapping.event_targets(event))
+            self._writes.history_add(viewer, event, event.targets)
         elif name == "unplayed":
-            self._writes.history_remove(viewer, event, mapping.event_targets(event))
+            self._writes.history_remove(viewer, event, event.targets)
         elif name == "watchlisted":
             self._writes.watchlist(viewer, event, remove=False)
         elif name == "unwatchlisted":

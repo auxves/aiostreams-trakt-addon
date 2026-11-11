@@ -5,17 +5,17 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 from . import mapping
 from .config import Config
+from .mapping import Ids, JsonDict
 from .store import Store
 from .trakt import NeedsReconnect, TraktClient, TraktError
 
 log = logging.getLogger("aiostreams_trakt_addon")
-
-JsonDict = dict[str, Any]
 
 
 def _stamp(shaped: JsonDict, source: JsonDict, key: str) -> JsonDict:
@@ -23,6 +23,13 @@ def _stamp(shaped: JsonDict, source: JsonDict, key: str) -> JsonDict:
     if at is not None:
         shaped["at"] = at
     return shaped
+
+
+def _entry_ids(entry: JsonDict, key: str) -> Ids:
+    media = entry.get(key)
+    if not isinstance(media, dict):
+        return Ids()
+    return Ids.from_raw(media.get("ids"))
 
 
 class PullService:
@@ -86,7 +93,7 @@ class PullService:
             return None
         kind = entry.get("type")
         if kind == "movie":
-            base = mapping.base_id(mapping.media_ids(entry, "movie"))
+            base = _entry_ids(entry, "movie").base
             if base is None:
                 return None
             item: JsonDict = {
@@ -97,7 +104,7 @@ class PullService:
                 "played": False,
             }
         elif kind == "episode":
-            base = mapping.base_id(mapping.media_ids(entry, "show"))
+            base = _entry_ids(entry, "show").base
             if base is None:
                 return None
             episode = entry.get("episode")
@@ -163,14 +170,14 @@ class PullService:
         for entry in movies:
             if not isinstance(entry, dict):
                 continue
-            base = mapping.base_id(mapping.media_ids(entry, "movie"))
+            base = _entry_ids(entry, "movie").base
             if base is not None:
                 watched["movies"].append(base)
         for entry in shows:
             if not isinstance(entry, dict):
                 continue
-            ids_dict = mapping.media_ids(entry, "show")
-            base = mapping.base_id(ids_dict)
+            ids = _entry_ids(entry, "show")
+            base = ids.base
             if base is None:
                 continue
             count = 0
@@ -194,7 +201,7 @@ class PullService:
                     candidate = (stamp, season_no, episode_no, video)
                     if last is None or candidate > last:
                         last = candidate
-            for form in mapping.all_id_forms(ids_dict):
+            for form in ids.forms:
                 watched["counts"][form] = {"watched": count, "total": 0}
             if last is not None:
                 next_up: JsonDict = {
@@ -212,7 +219,7 @@ class PullService:
         for entry in hidden:
             if not isinstance(entry, dict):
                 continue
-            dropped.extend(mapping.all_id_forms(mapping.media_ids(entry, "show")))
+            dropped.extend(_entry_ids(entry, "show").forms)
         watched["dropped"] = dropped
         return watched
 
@@ -226,13 +233,13 @@ class PullService:
         for entry in movies:
             if not isinstance(entry, dict):
                 continue
-            base = mapping.base_id(mapping.media_ids(entry, "movie"))
+            base = _entry_ids(entry, "movie").base
             if base is not None:
                 out.append(_stamp({"type": "movie", "metaId": base}, entry, "listed_at"))
         for entry in shows:
             if not isinstance(entry, dict):
                 continue
-            base = mapping.base_id(mapping.media_ids(entry, "show"))
+            base = _entry_ids(entry, "show").base
             if base is not None:
                 out.append(_stamp({"type": "series", "metaId": base}, entry, "listed_at"))
         return out
@@ -275,67 +282,44 @@ class PullService:
         except (TraktError, NeedsReconnect):
             return None
         out: list[JsonDict] = []
-        for entry in movies:
-            if not isinstance(entry, dict):
-                continue
-            base = mapping.base_id(mapping.media_ids(entry, "movie"))
-            if base is not None:
-                out.append(
-                    _stamp(
-                        {"type": "movie", "metaId": base, "rating": entry.get("rating")},
-                        entry,
-                        "rated_at",
-                    )
-                )
-        for entry in shows:
-            if not isinstance(entry, dict):
-                continue
-            base = mapping.base_id(mapping.media_ids(entry, "show"))
-            if base is not None:
-                out.append(
-                    _stamp(
-                        {"type": "series", "metaId": base, "rating": entry.get("rating")},
-                        entry,
-                        "rated_at",
-                    )
-                )
-        for entry in seasons:
-            if not isinstance(entry, dict):
-                continue
-            base = mapping.base_id(mapping.media_ids(entry, "show"))
-            season = entry.get("season")
-            number = season.get("number") if isinstance(season, dict) else None
-            if base is not None and number is not None:
-                out.append(
-                    _stamp(
-                        {
-                            "type": "series",
-                            "metaId": base,
-                            "season": number,
-                            "rating": entry.get("rating"),
-                        },
-                        entry,
-                        "rated_at",
-                    )
-                )
-        for entry in episodes:
-            if not isinstance(entry, dict):
-                continue
-            base = mapping.base_id(mapping.media_ids(entry, "show"))
-            episode = entry.get("episode")
-            season_no = episode.get("season") if isinstance(episode, dict) else None
-            ep_no = episode.get("number") if isinstance(episode, dict) else None
-            if base is not None and season_no is not None and ep_no is not None:
-                out.append(
-                    _stamp(
-                        {
-                            "type": "series",
-                            "metaId": base,
-                            "videoId": f"{base}:{season_no}:{ep_no}",
-                            "rating": entry.get("rating"),
-                        },
-                        entry,
-                        "rated_at",
-                    )
-                )
+        out.extend(_collect_ratings(movies, "movie", "movie", lambda entry, base: {}))
+        out.extend(_collect_ratings(shows, "series", "show", lambda entry, base: {}))
+        out.extend(_collect_ratings(seasons, "series", "show", _season_fields))
+        out.extend(_collect_ratings(episodes, "series", "show", _episode_fields))
         return out
+
+
+def _season_fields(entry: JsonDict, base: str) -> JsonDict | None:
+    season = entry.get("season")
+    number = season.get("number") if isinstance(season, dict) else None
+    return {"season": number} if number is not None else None
+
+
+def _episode_fields(entry: JsonDict, base: str) -> JsonDict | None:
+    episode = entry.get("episode")
+    season_no = episode.get("season") if isinstance(episode, dict) else None
+    ep_no = episode.get("number") if isinstance(episode, dict) else None
+    if season_no is None or ep_no is None:
+        return None
+    return {"videoId": f"{base}:{season_no}:{ep_no}"}
+
+
+def _collect_ratings(
+    entries: list[Any],
+    kind: str,
+    media_key: str,
+    fields: Callable[[JsonDict, str], JsonDict | None],
+) -> list[JsonDict]:
+    out: list[JsonDict] = []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        base = _entry_ids(entry, media_key).base
+        if base is None:
+            continue
+        extra = fields(entry, base)
+        if extra is None:
+            continue
+        shaped = {"type": kind, "metaId": base, **extra, "rating": entry.get("rating")}
+        out.append(_stamp(shaped, entry, "rated_at"))
+    return out

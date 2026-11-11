@@ -1,8 +1,9 @@
-"""Pure helpers: id shaping, scalar coercion, time conversion, event targets."""
+"""Parsing helpers: the Ids value type, scalar coercion, time conversion."""
 
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from typing import Any
@@ -13,53 +14,66 @@ RETRY_AFTER_RE = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*s?\s*$", re.IGNORECASE)
 SCROBBLE_EVENTS = {"start", "pause"}
 
 
-def trakt_ids(ids: JsonDict | None) -> JsonDict:
-    out: JsonDict = {}
-    if not ids:
-        return out
-    imdb = ids.get("imdb")
-    if isinstance(imdb, str) and imdb:
-        out["imdb"] = imdb
-    for key in ("tmdb", "tvdb"):
-        value = ids.get(key)
-        if value is not None and str(value).isdigit():
-            out[key] = int(str(value))
-    return out
-
-
-def usable_ids(ids: JsonDict | None) -> bool:
-    return bool(trakt_ids(ids))
-
-
-def base_id(ids: JsonDict | None) -> str | None:
-    if not ids:
-        return None
-    imdb = ids.get("imdb")
-    if isinstance(imdb, str) and imdb:
-        return imdb
-    tmdb = ids.get("tmdb")
-    if tmdb is not None and str(tmdb).isdigit():
-        return f"tmdb:{tmdb}"
-    tvdb = ids.get("tvdb")
-    if tvdb is not None and str(tvdb).isdigit():
-        return f"tvdb:{tvdb}"
+def _external_id(value: Any) -> int | None:
+    if value is not None and str(value).isdigit():
+        return int(str(value))
     return None
 
 
-def all_id_forms(ids: JsonDict | None) -> list[str]:
-    forms: list[str] = []
-    if not ids:
-        return forms
-    imdb = ids.get("imdb")
-    if isinstance(imdb, str) and imdb:
-        forms.append(imdb)
-    tmdb = ids.get("tmdb")
-    if tmdb is not None and str(tmdb).isdigit():
-        forms.append(f"tmdb:{tmdb}")
-    tvdb = ids.get("tvdb")
-    if tvdb is not None and str(tvdb).isdigit():
-        forms.append(f"tvdb:{tvdb}")
-    return forms
+@dataclass(frozen=True)
+class Ids:
+    """One title's identity across id spaces, normalized once at the boundary."""
+
+    imdb: str | None = None
+    tmdb: int | None = None
+    tvdb: int | None = None
+
+    @classmethod
+    def from_raw(cls, raw: Any) -> Ids:
+        if not isinstance(raw, dict):
+            return cls()
+        imdb = raw.get("imdb")
+        return cls(
+            imdb=imdb if isinstance(imdb, str) and imdb else None,
+            tmdb=_external_id(raw.get("tmdb")),
+            tvdb=_external_id(raw.get("tvdb")),
+        )
+
+    @property
+    def trakt(self) -> JsonDict:
+        out: JsonDict = {}
+        if self.imdb:
+            out["imdb"] = self.imdb
+        if self.tmdb is not None:
+            out["tmdb"] = self.tmdb
+        if self.tvdb is not None:
+            out["tvdb"] = self.tvdb
+        return out
+
+    @property
+    def base(self) -> str | None:
+        if self.imdb:
+            return self.imdb
+        if self.tmdb is not None:
+            return f"tmdb:{self.tmdb}"
+        if self.tvdb is not None:
+            return f"tvdb:{self.tvdb}"
+        return None
+
+    @property
+    def forms(self) -> list[str]:
+        out: list[str] = []
+        if self.imdb:
+            out.append(self.imdb)
+        if self.tmdb is not None:
+            out.append(f"tmdb:{self.tmdb}")
+        if self.tvdb is not None:
+            out.append(f"tvdb:{self.tvdb}")
+        return out
+
+    @property
+    def usable(self) -> bool:
+        return self.base is not None
 
 
 def unix_to_iso(ts: int) -> str:
@@ -100,13 +114,6 @@ def parse_retry_after(value: Any) -> int | None:
     return None
 
 
-def is_scrobble_job(event: JsonDict) -> bool:
-    name = event.get("event")
-    if name in SCROBBLE_EVENTS:
-        return True
-    return bool(name == "stop" and not event.get("played"))
-
-
 def as_int(value: Any) -> int | None:
     if isinstance(value, bool):
         return None
@@ -133,45 +140,3 @@ def as_float(value: Any) -> float | None:
         except ValueError:
             return None
     return None
-
-
-def event_time(event: JsonDict) -> int | None:
-    ts = as_int(event.get("at"))
-    if ts is not None and ts > 0:
-        return ts
-    return None
-
-
-def media_ids(entry: JsonDict, key: str) -> JsonDict:
-    media = entry.get(key)
-    if not isinstance(media, dict):
-        return {}
-    ids = media.get("ids")
-    return ids if isinstance(ids, dict) else {}
-
-
-def single_target(event: JsonDict) -> JsonDict:
-    return {
-        "videoId": event.get("videoId"),
-        "season": as_int(event.get("season")),
-        "episode": as_int(event.get("episode")),
-    }
-
-
-def event_targets(event: JsonDict) -> list[JsonDict]:
-    scope = event.get("scope") or "movie"
-    videos = event.get("videos")
-    if scope in ("season", "series") and isinstance(videos, list):
-        out: list[JsonDict] = []
-        for video in videos:
-            if isinstance(video, dict):
-                out.append(
-                    {
-                        "videoId": video.get("videoId"),
-                        "season": as_int(video.get("season")),
-                        "episode": as_int(video.get("episode")),
-                    }
-                )
-        if out:
-            return out
-    return [single_target(event)]

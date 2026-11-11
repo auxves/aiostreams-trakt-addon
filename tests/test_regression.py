@@ -11,7 +11,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
 from aiostreams_trakt_addon.config import Config, ConfigError
 from aiostreams_trakt_addon.mapping import (
-    base_id,
+    Ids,
     iso_to_unix,
     parse_retry_after,
 )
@@ -23,9 +23,9 @@ class IdCollisionTests(unittest.TestCase):
     def test_tmdb_tvdb_same_number_do_not_collide(self):
         tmdb_ids = {"tmdb": "123"}
         tvdb_ids = {"tvdb": "123"}
-        self.assertNotEqual(base_id(tmdb_ids), base_id(tvdb_ids))
-        self.assertEqual(base_id(tmdb_ids), "tmdb:123")
-        self.assertEqual(base_id(tvdb_ids), "tvdb:123")
+        self.assertNotEqual(Ids.from_raw(tmdb_ids).base, Ids.from_raw(tvdb_ids).base)
+        self.assertEqual(Ids.from_raw(tmdb_ids).base, "tmdb:123")
+        self.assertEqual(Ids.from_raw(tvdb_ids).base, "tvdb:123")
 
 
 class RetryAfterTests(unittest.TestCase):
