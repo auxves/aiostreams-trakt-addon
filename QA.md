@@ -31,8 +31,9 @@ in the request. A background worker picks the job up right away. Duplicate
 deliveries of the same protocol event id are processed once per viewer.
 
 - **start / pause**: sends a Trakt scrobble with
-  progress = position / duration × 100. Skipped when the event carries no
-  duration, because progress would be a guess.
+  progress = position / duration × 100, clamped at 100. Skipped when the
+  event carries no usable duration or position, because progress would
+  be a guess.
 - **stop with played = true**: writes the item to Trakt history. It never
   also sends a scrobble/stop, so a finished play counts once.
 - **stop with played = false**: sends a scrobble/stop with the final
@@ -117,15 +118,21 @@ Expected results (verified 2026-11-11):
 
 The suite runs against a strict fake Trakt (`tests/fake_trakt.py`): any
 verb+path combination that does not exist in Trakt's API returns 404, and
-every test fails if a 404 was hit. The fake keeps real state (history with
-timestamps, watchlist, ratings, hidden sections, playback), applies Trakt's
-default page limit of 10 when no limit is passed, and moves its
-last-activity timestamps on every change. Coverage includes the unplayed
-removal leaving a foreign play untouched at the state level, pagination with
-more than 10 seeded items, pull blocks omitted under forced 500s, token
-refresh with and without a client secret, and event latency (a pushed event
-reaches the fake's store in under 2 seconds; a burst of 20 drains in under
-5).
+every test fails if a 404 was hit. Request bodies are validated against
+the API's schemas, and a test fails if any body the addon sent was off
+schema. The fake keeps real state (history with timestamps, watchlist,
+ratings, hidden sections, playback), applies Trakt's default page limit
+of 10 when no limit is passed, moves its last-activity timestamps on
+every change, and can inject failures (500s, 429s with and without
+Retry-After, connection resets, garbage and empty bodies) plus artificial
+latency. Coverage includes the protocol conformance rules (404 for
+unknown viewers, newest-first pull items), event edge cases (clamped
+scrobble progress, rating boundaries, out-of-order events, a 600-video
+bulk play), queue concurrency (atomic dedupe, one refresh under an
+8-thread stampede, restart recovery), the retry policy under injected
+failures, pull correctness under tricky data, the device-flow lifecycle,
+startup failures, and the security surface (constant-time key handling,
+log redaction, keep-alive safety after rejections).
 
 ## 3. Live-account QA script
 
@@ -208,8 +215,8 @@ if any test entries remain, and undrop the show.
   them; nothing reaches Trakt.
 - **Season ratings read path.** Trakt has no per-user season-ratings list,
   so pull recovers season ratings by reading the by-rating season lists
-  (ratings 1 through 10) and merging them. Correct, but it is ten reads
-  when the pull cache is cold.
+  (ratings 1 through 10) and merging them. Correct, but it is ten reads,
+  issued in parallel, when the pull cache is cold.
 - **Drops made on Trakt's own surface.** Dropping or undropping a show
   directly on trakt.tv does propagate: the hidden timestamps feed the pull
   version, so the next pull picks the change up. Removing a history play
