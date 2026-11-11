@@ -197,6 +197,7 @@ class FakeTrakt:
         self.extra_watched_shows: list[JsonDict] = []
         self.fail_paths: set[str] = set()
         self.fail_modes: dict[str, list[tuple[Any, ...]]] = {}
+        self.latency_ms = 0.0
         self.device_approved = False
         self.refresh_fails = False
         self.refresh_delay = 0.0
@@ -255,6 +256,8 @@ class FakeTrakt:
                     }
                 )
                 modes = outer.fail_modes.get(path)
+                if outer.latency_ms:
+                    time.sleep(outer.latency_ms / 1000)
                 if modes:
                     mode = modes.pop(0)
                     kind = mode[0]

@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 from . import mapping
@@ -121,23 +122,37 @@ class PullService:
         return item
 
     def _pull_blocks(self, viewer: str) -> JsonDict:
-        blocks: JsonDict = {}
-        watched = self._pull_watched(viewer)
-        if watched is not None:
-            blocks["watched"] = watched
-        watchlist = self._pull_watchlist(viewer)
-        if watchlist is not None:
-            blocks["watchlist"] = watchlist
-        ratings = self._pull_ratings(viewer)
-        if ratings is not None:
-            blocks["ratings"] = ratings
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            watched_future = pool.submit(self._pull_watched, viewer)
+            watchlist_future = pool.submit(self._pull_watchlist, viewer)
+            ratings_future = pool.submit(self._pull_ratings, viewer)
+            blocks: JsonDict = {}
+            watched = watched_future.result()
+            if watched is not None:
+                blocks["watched"] = watched
+            watchlist = watchlist_future.result()
+            if watchlist is not None:
+                blocks["watchlist"] = watchlist
+            ratings = ratings_future.result()
+            if ratings is not None:
+                blocks["ratings"] = ratings
         return blocks
 
     def _pull_watched(self, viewer: str) -> JsonDict | None:
         try:
-            movies = self._client.call(viewer, "GET", "/sync/watched/movies") or []
-            shows = self._client.call(viewer, "GET", "/sync/watched/shows") or []
-            hidden = self._client.get_all(viewer, "/users/hidden/dropped")
+            with ThreadPoolExecutor(max_workers=3) as pool:
+                movies_future = pool.submit(
+                    self._client.call, viewer, "GET", "/sync/watched/movies"
+                )
+                shows_future = pool.submit(
+                    self._client.call, viewer, "GET", "/sync/watched/shows"
+                )
+                hidden_future = pool.submit(
+                    self._client.get_all, viewer, "/users/hidden/dropped"
+                )
+                movies = movies_future.result() or []
+                shows = shows_future.result() or []
+                hidden = hidden_future.result()
         except (TraktError, NeedsReconnect):
             return None
         if not isinstance(movies, list):
@@ -235,12 +250,28 @@ class PullService:
         if not username:
             return None
         try:
-            movies = self._client.get_all(viewer, f"/users/{username}/ratings/movies")
-            shows = self._client.get_all(viewer, f"/users/{username}/ratings/shows")
-            episodes = self._client.get_all(viewer, f"/users/{username}/ratings/episodes")
-            seasons: list[Any] = []
-            for rating in range(1, 11):
-                seasons.extend(self._client.get_all(viewer, f"/sync/ratings/seasons/{rating}"))
+            with ThreadPoolExecutor(max_workers=8) as pool:
+                movies_future = pool.submit(
+                    self._client.get_all, viewer, f"/users/{username}/ratings/movies"
+                )
+                shows_future = pool.submit(
+                    self._client.get_all, viewer, f"/users/{username}/ratings/shows"
+                )
+                episodes_future = pool.submit(
+                    self._client.get_all, viewer, f"/users/{username}/ratings/episodes"
+                )
+                season_futures = [
+                    pool.submit(
+                        self._client.get_all, viewer, f"/sync/ratings/seasons/{rating}"
+                    )
+                    for rating in range(1, 11)
+                ]
+                movies = movies_future.result()
+                shows = shows_future.result()
+                episodes = episodes_future.result()
+                seasons: list[Any] = []
+                for future in season_futures:
+                    seasons.extend(future.result())
         except (TraktError, NeedsReconnect):
             return None
         out: list[JsonDict] = []
