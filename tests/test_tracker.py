@@ -2135,7 +2135,7 @@ class ObservabilityTests(TrackerTestCase):
         self.app.shape_checker.maybe_run(int(time.time()))
         self.assertTrue(self.healthz()["shapeDrift"])
 
-    def test_dead_job_line_for_scrobble_drop(self):
+    def test_dropped_scrobble_line_for_scrobble_drop(self):
         self.connect_viewer("")
         self.fake.fail_modes["/scrobble/start"] = [("status", 500, None)]
         event = {
@@ -2151,11 +2151,76 @@ class ObservabilityTests(TrackerTestCase):
         self.push(event, type_="movie", path_id="tt0111161")
         with capture_logs() as logs:
             self.process()
+        dropped = logs.messages(prefix="dropped scrobble", level=logging.WARNING)
+        self.assertEqual(len(dropped), 1)
+        self.assertTrue(
+            dropped[0].startswith("dropped scrobble viewer= event=start error=")
+        )
+        self.assertIn("500", dropped[0])
+        self.assertEqual(logs.messages(prefix="dead job", level=logging.ERROR), [])
+        self.assertEqual(self.job_statuses(), ["dead"])
+
+    def test_dead_job_line_for_played_stop(self):
+        self.connect_viewer("")
+        self.fake.fail_modes["/sync/history"] = [("status", 422, None)]
+        event = {
+            "id": "o|stop-played",
+            "event": "stop",
+            "scope": "episode",
+            "at": AT,
+            "metaId": "tt0903747",
+            "videoId": "tt0903747:3:7",
+            "positionMs": 2680000,
+            "durationMs": 2820000,
+            "played": True,
+            "season": 3,
+            "episode": 7,
+            "ids": dict(SHOW_IDS),
+        }
+        self.push(event)
+        with capture_logs() as logs:
+            self.process()
         dead = logs.messages(prefix="dead job", level=logging.ERROR)
         self.assertEqual(len(dead), 1)
-        self.assertTrue(dead[0].startswith("dead job viewer= event=start error="))
-        self.assertIn("500", dead[0])
+        self.assertTrue(dead[0].startswith("dead job viewer= event=stop error="))
+        self.assertIn("422", dead[0])
+        self.assertEqual(
+            logs.messages(prefix="dropped scrobble", level=logging.WARNING), []
+        )
         self.assertEqual(self.job_statuses(), ["dead"])
+
+    def test_dead_counts_exclude_dropped_scrobbles(self):
+        self.connect_viewer("")
+        self.fake.fail_modes["/scrobble/start"] = [("status", 500, None)]
+        event = {
+            "id": "o|scrobble-counts",
+            "event": "start",
+            "scope": "movie",
+            "at": AT,
+            "metaId": "tt0111161",
+            "ids": dict(MOVIE_IDS),
+            "positionMs": 1000,
+            "durationMs": 2000,
+        }
+        self.push(event, type_="movie", path_id="tt0111161")
+        self.process()
+        self.assertEqual(self.job_statuses(), ["dead"])
+        self.assertEqual(self.healthz()["deadJobs"], 0)
+        status, body = http("GET", f"{self.base}/viewers")
+        self.assertEqual(status, 200)
+        self.assertIsNone(body["recentDead"])
+        owners = [entry for entry in body["viewers"] if entry["owner"]]
+        self.assertEqual(owners[0]["deadJobs"], 0)
+        self.fake.fail_modes["/sync/history"] = [("status", 422, None)]
+        self.push_played_movie()
+        self.process()
+        self.assertEqual(self.healthz()["deadJobs"], 1)
+        status, body = http("GET", f"{self.base}/viewers")
+        self.assertEqual(status, 200)
+        self.assertEqual(body["recentDead"]["event"], "played")
+        owners = [entry for entry in body["viewers"] if entry["owner"]]
+        self.assertEqual(owners[0]["deadJobs"], 1)
+        self.assertEqual(owners[0]["lastDeadEvent"], "played")
 
     def test_dead_job_line_for_4xx_drop(self):
         self.connect_viewer("")
@@ -2167,6 +2232,9 @@ class ObservabilityTests(TrackerTestCase):
         self.assertEqual(len(dead), 1)
         self.assertTrue(dead[0].startswith("dead job viewer= event=played error="))
         self.assertIn("422", dead[0])
+        self.assertEqual(
+            logs.messages(prefix="dropped scrobble", level=logging.WARNING), []
+        )
         self.assertEqual(self.job_statuses(), ["dead"])
 
     def test_dead_job_line_after_retries_are_exhausted(self):

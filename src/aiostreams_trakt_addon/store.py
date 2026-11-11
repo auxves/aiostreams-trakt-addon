@@ -11,6 +11,7 @@ import time
 from dataclasses import dataclass
 from typing import Any
 
+from .events import is_scrobble
 from .mapping import JsonDict
 
 log = logging.getLogger("aiostreams_trakt_addon")
@@ -264,6 +265,14 @@ def _job_event_name(payload: str) -> str:
     return "unknown"
 
 
+def _payload_is_scrobble(payload: str) -> bool:
+    try:
+        parsed = json.loads(payload)
+    except (TypeError, ValueError):
+        return False
+    return isinstance(parsed, dict) and is_scrobble(parsed)
+
+
 def now_seconds() -> int:
     return int(time.time())
 
@@ -328,9 +337,12 @@ class Store:
 
     def health_counts(self) -> HealthCounts:
         conn = self._conn()
-        dead = conn.execute(
-            "SELECT COUNT(*) AS n FROM jobs WHERE status = 'dead'"
-        ).fetchone()
+        dead_rows = conn.execute(
+            "SELECT payload FROM jobs WHERE status = 'dead'"
+        ).fetchall()
+        dead = sum(
+            1 for row in dead_rows if not _payload_is_scrobble(str(row["payload"]))
+        )
         pending = conn.execute(
             "SELECT COUNT(*) AS n FROM jobs WHERE status = 'pending'"
         ).fetchone()
@@ -338,7 +350,7 @@ class Store:
             "SELECT COUNT(*) AS n FROM viewers WHERE needs_reconnect = 1"
         ).fetchone()
         return HealthCounts(
-            dead_jobs=int(dead["n"]),
+            dead_jobs=dead,
             pending_jobs=int(pending["n"]),
             needs_reconnect=int(flagged["n"]),
         )
@@ -346,41 +358,44 @@ class Store:
     def dead_job_stats(self) -> dict[str, DeadStats]:
         conn = self._conn()
         rows = conn.execute(
-            "SELECT viewer, COUNT(*) AS n, MAX(id) AS last_id FROM jobs "
-            "WHERE status = 'dead' GROUP BY viewer"
+            "SELECT viewer, payload, last_error, created_at, dead_at FROM jobs "
+            "WHERE status = 'dead' ORDER BY id"
         ).fetchall()
         stats: dict[str, DeadStats] = {}
         for row in rows:
-            last = conn.execute(
-                "SELECT payload, last_error, created_at, dead_at FROM jobs WHERE id = ?",
-                (row["last_id"],),
-            ).fetchone()
-            stats[str(row["viewer"])] = DeadStats(
-                count=int(row["n"]),
-                last_at=_opt_int(last["dead_at"]) or _opt_int(last["created_at"]),
-                last_event=_job_event_name(str(last["payload"])),
-                last_error=last["last_error"],
+            payload = str(row["payload"])
+            if _payload_is_scrobble(payload):
+                continue
+            viewer = str(row["viewer"])
+            previous = stats.get(viewer)
+            stats[viewer] = DeadStats(
+                count=previous.count + 1 if previous else 1,
+                last_at=_opt_int(row["dead_at"]) or _opt_int(row["created_at"]),
+                last_event=_job_event_name(payload),
+                last_error=row["last_error"],
             )
         return stats
 
     def recent_dead_job(self) -> DeadJobInfo | None:
-        row = (
+        rows = (
             self._conn()
             .execute(
                 "SELECT * FROM jobs WHERE status = 'dead' "
-                "ORDER BY COALESCE(dead_at, created_at) DESC, id DESC LIMIT 1"
+                "ORDER BY COALESCE(dead_at, created_at) DESC, id DESC"
             )
-            .fetchone()
+            .fetchall()
         )
-        if row is None:
-            return None
-        job = Job.from_row(row)
-        return DeadJobInfo(
-            viewer=job.viewer,
-            event=_job_event_name(job.payload),
-            error=job.last_error,
-            at=job.dead_at or job.created_at,
-        )
+        for row in rows:
+            job = Job.from_row(row)
+            if _payload_is_scrobble(job.payload):
+                continue
+            return DeadJobInfo(
+                viewer=job.viewer,
+                event=_job_event_name(job.payload),
+                error=job.last_error,
+                at=job.dead_at or job.created_at,
+            )
+        return None
 
     def viewer_connected(self, viewer: str) -> bool:
         row = self.get_viewer(viewer)
@@ -517,12 +532,17 @@ class Store:
             (error, now_seconds(), job_id),
         )
         if row is not None:
-            log.error(
-                "dead job viewer=%s event=%s error=%s",
-                str(row["viewer"]),
-                _job_event_name(str(row["payload"])),
-                error,
-            )
+            viewer = str(row["viewer"])
+            payload = str(row["payload"])
+            event = _job_event_name(payload)
+            if _payload_is_scrobble(payload):
+                log.warning(
+                    "dropped scrobble viewer=%s event=%s error=%s", viewer, event, error
+                )
+            else:
+                log.error(
+                    "dead job viewer=%s event=%s error=%s", viewer, event, error
+                )
 
     def defer_job(self, job_id: int, attempts: int, next_run_at: int, error: str) -> None:
         self._write(

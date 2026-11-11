@@ -139,7 +139,11 @@ checkpoint is complete.
   banner with the count and the most recent failure, `/healthz`
   reports the total as `deadJobs`, and every death lands in the
   container log as one line starting `dead job` (with the viewer,
-  event, and error), ready to alert on.
+  event, and error), ready to alert on. Dropped scrobbles do not
+  count: a scrobble that Trakt rejects logs
+  `dropped scrobble viewer=<id> event=<name> error=<error>` at
+  warning level instead, and never raises `deadJobs`, the banner, or
+  a failed pill.
 - **A viewer was cut off:** when a viewer's Trakt login dies, the log
   gains `viewer needs reconnect viewer=<id>` once, the configure
   page flags the viewer, and `/healthz` counts it under
