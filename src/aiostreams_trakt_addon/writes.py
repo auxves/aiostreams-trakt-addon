@@ -102,14 +102,17 @@ class TraktWrites:
         scope = event.get("scope") or "movie"
         if scope == "movie":
             rows = self._store.ledger_rows(viewer, f"movie:{base}")
-            stamps = [int(r["watched_at"]) for r in rows if r["watched_at"] is not None]
-            if not stamps:
+            stamped = [r for r in rows if r["watched_at"] is not None]
+            if not stamped:
                 return
             body: JsonDict = {
-                "movies": [{"ids": tids, "watched_at": mapping.unix_to_iso(ts)} for ts in stamps]
+                "movies": [
+                    {"ids": tids, "watched_at": mapping.unix_to_iso(int(r["watched_at"]))}
+                    for r in stamped
+                ]
             }
             self._client.call(viewer, "POST", "/sync/history/remove", body)
-            self._store.delete_ledger_rows([int(r["id"]) for r in rows])
+            self._store.delete_ledger_rows([int(r["id"]) for r in stamped])
             return
         keys = [f"episode:{base}:{t.get('season')}:{t.get('episode')}" for t in targets]
         rows_by_key: dict[str, list[RowDict]] = {}

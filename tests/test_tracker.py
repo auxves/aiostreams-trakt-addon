@@ -681,6 +681,221 @@ class ConnectTests(TrackerTestCase):
             server.server_close()
 
 
+class EdgeCaseTests(TrackerTestCase):
+    def setUp(self):
+        super().setUp()
+        self.connect_viewer("")
+
+    def base_event(self, **overrides):
+        event = {
+            "id": "x|1",
+            "event": "played",
+            "scope": "movie",
+            "at": AT,
+            "metaId": "tt0111161",
+            "ids": dict(MOVIE_IDS),
+        }
+        event.update(overrides)
+        return event
+
+    def ledger_count(self):
+        row = self.app.store._conn().execute(
+            "SELECT COUNT(*) AS n FROM ledger"
+        ).fetchone()
+        return row["n"]
+
+    def test_ids_not_an_object_is_ignored(self):
+        status, _ = self.push(self.base_event(ids=["tt0111161"]), type_="movie", path_id="tt0111161")
+        self.assertEqual(status, 204)
+        self.process()
+        self.assertEqual(self.job_statuses(), ["done"])
+        self.assertEqual(self.fake.history, [])
+
+    def test_missing_ids_is_ignored(self):
+        event = self.base_event()
+        del event["ids"]
+        status, _ = self.push(event, type_="movie", path_id="tt0111161")
+        self.assertEqual(status, 204)
+        self.process()
+        self.assertEqual(self.job_statuses(), ["done"])
+        self.assertEqual(self.fake.history, [])
+
+    def test_scrobble_progress_clamps_at_100(self):
+        event = self.base_event(
+            id="s|clamp",
+            event="start",
+            scope="episode",
+            videoId="tt0903747:3:7",
+            season=3,
+            episode=7,
+            metaId="tt0903747",
+            ids=dict(SHOW_IDS),
+            positionMs=9999999,
+            durationMs=2820000,
+        )
+        self.push(event, type_="series", path_id="tt0903747:3:7")
+        self.process()
+        self.assertEqual(len(self.fake.scrobbles), 1)
+        self.assertEqual(self.fake.scrobbles[0]["body"]["progress"], 100.0)
+
+    def test_scrobble_zero_position_sends_zero_progress(self):
+        event = self.base_event(
+            id="s|zero",
+            event="pause",
+            scope="movie",
+            positionMs=0,
+            durationMs=2820000,
+        )
+        self.push(event, type_="movie", path_id="tt0111161")
+        self.process()
+        self.assertEqual(len(self.fake.scrobbles), 1)
+        self.assertEqual(self.fake.scrobbles[0]["body"]["progress"], 0.0)
+
+    def test_scrobble_negative_position_and_bad_duration_are_skipped(self):
+        cases = [
+            ("neg-pos", {"positionMs": -5, "durationMs": 2820000}),
+            ("zero-dur", {"positionMs": 100, "durationMs": 0}),
+            ("neg-dur", {"positionMs": 100, "durationMs": -10}),
+        ]
+        for label, fields in cases:
+            with self.subTest(label=label):
+                event = self.base_event(
+                    id=f"s|{label}", event="start", scope="movie", **fields
+                )
+                self.push(event, type_="movie", path_id="tt0111161")
+        self.process()
+        self.assertEqual(self.fake.scrobbles, [])
+        self.assertEqual(self.job_statuses(), ["done"] * 3)
+
+    def test_rating_boundaries(self):
+        cases = [
+            ("zero", 0, None),
+            ("ten", 10, 10),
+            ("half-up", 8.5, 9),
+            ("above", 10.5, None),
+            ("negative", -3, None),
+            ("string", "8", 8),
+            ("bool", True, None),
+        ]
+        for label, value, expected in cases:
+            with self.subTest(label=label):
+                before = len(self.fake.ratings)
+                event = self.base_event(id=f"r|{label}", event="rated", rating=value)
+                self.push(event, type_="movie", path_id="tt0111161")
+                self.process()
+                if expected is None:
+                    self.assertEqual(len(self.fake.ratings), before)
+                else:
+                    self.assertEqual(len(self.fake.ratings), before + 1)
+                    stored = next(iter(self.fake.ratings.values()))
+                    self.assertEqual(stored["rating"], expected)
+                    self.fake.ratings.clear()
+        self.assertNotIn("dead", self.job_statuses())
+
+    def test_unplayed_before_played_then_played_then_unplayed(self):
+        unplayed = self.base_event(id="u|1", event="unplayed")
+        played = self.base_event(id="p|1", event="played", at=AT + 60)
+        unplayed2 = self.base_event(id="u|2", event="unplayed", at=AT + 120)
+        for event in (unplayed, played, unplayed2):
+            self.push(event, type_="movie", path_id="tt0111161")
+            self.process()
+            if event is unplayed:
+                self.assertEqual(self.fake.history, [])
+            if event is played:
+                self.assertEqual(len(self.fake.history), 1)
+        self.assertEqual(self.fake.history, [])
+        self.assertEqual(self.ledger_count(), 0)
+        self.assertEqual(self.job_statuses(), ["done"] * 3)
+
+    def test_stop_before_start_is_fine(self):
+        stop = self.base_event(
+            id="s|stop-first",
+            event="stop",
+            played=False,
+            positionMs=1000,
+            durationMs=2000,
+        )
+        self.push(stop, type_="movie", path_id="tt0111161")
+        self.process()
+        self.assertEqual([s["action"] for s in self.fake.scrobbles], ["stop"])
+        self.assertEqual(self.job_statuses(), ["done"])
+
+    def test_redelivery_with_different_payload_is_ignored(self):
+        first = self.base_event(id="dup|1", at=AT)
+        second = self.base_event(id="dup|1", at=AT + 9999)
+        self.push(first, type_="movie", path_id="tt0111161")
+        status, _ = self.push(second, type_="movie", path_id="tt0111161")
+        self.assertEqual(status, 204)
+        self.process()
+        self.assertEqual(self.job_statuses(), ["done"])
+        self.assertEqual(len(self.fake.history), 1)
+        self.assertEqual(self.fake.history[0]["watched_at"], AT)
+
+    def test_bulk_played_several_hundred_videos_one_call(self):
+        videos = [
+            {"videoId": f"tt0903747:1:{i}", "season": 1, "episode": i}
+            for i in range(1, 601)
+        ]
+        event = {
+            "id": "bulk|600",
+            "event": "played",
+            "scope": "series",
+            "bulk": True,
+            "at": AT,
+            "metaId": "tt0903747",
+            "ids": dict(SHOW_IDS),
+            "videos": videos,
+        }
+        self.push(event, type_="series", path_id="tt0903747")
+        self.process()
+        self.assertEqual(len(self.fake.calls_to("POST", "/sync/history")), 1)
+        self.assertEqual(len(self.fake.history), 600)
+        self.assertEqual(self.ledger_count(), 600)
+        self.assertEqual(self.job_statuses(), ["done"])
+
+    def test_played_with_past_and_future_timestamps(self):
+        past = self.base_event(id="t|past", at=1000000000)
+        future = self.base_event(id="t|future", at=4102444800)
+        self.push(past, type_="movie", path_id="tt0111161")
+        self.push(future, type_="movie", path_id="tt0111161")
+        self.process()
+        stamps = sorted(e["watched_at"] for e in self.fake.history)
+        self.assertEqual(stamps, [1000000000, 4102444800])
+
+    def test_played_id_space_fallbacks(self):
+        tmdb_only = self.base_event(
+            id="sp|tmdb", metaId="tmdb:278", ids={"tmdb": "278"}
+        )
+        tvdb_only = self.base_event(
+            id="sp|tvdb", metaId="tvdb:12345", ids={"tvdb": "12345"}
+        )
+        self.push(tmdb_only, type_="movie", path_id="tmdb:278")
+        self.push(tvdb_only, type_="movie", path_id="tvdb:12345")
+        self.process()
+        keys = {
+            r["item_key"]
+            for r in self.app.store._conn().execute("SELECT item_key FROM ledger")
+        }
+        self.assertEqual(keys, {"movie:tmdb:278", "movie:tvdb:12345"})
+        self.assertEqual(len(self.fake.history), 2)
+
+    def test_season_played_without_videos_or_episode_is_skipped(self):
+        event = {
+            "id": "season|empty",
+            "event": "played",
+            "scope": "season",
+            "at": AT,
+            "metaId": "tt0903747",
+            "season": 3,
+            "ids": dict(SHOW_IDS),
+        }
+        self.push(event, type_="series", path_id="tt0903747:3")
+        self.process()
+        self.assertEqual(self.fake.history, [])
+        self.assertEqual(self.fake.calls_to("POST", "/sync/history"), [])
+        self.assertEqual(self.job_statuses(), ["done"])
+
+
 class PullTests(TrackerTestCase):
     def seed_pull_data(self):
         self.fake.seed_history_movie(MOVIE_IDS, AT)
