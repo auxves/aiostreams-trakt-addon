@@ -134,13 +134,30 @@ checkpoint is complete.
 - **Nothing syncs:** check `GET /healthz` — `trakt_configured` must
   be true and `viewers_connected` must be at least 1. Then check the
   container logs for `Trakt ... -> 4xx/5xx` warnings.
+- **Events failed permanently:** a job that Trakt rejects outright or
+  that exhausts its retries is dead. The configure page shows a
+  banner with the count and the most recent failure, `/healthz`
+  reports the total as `deadJobs`, and every death lands in the
+  container log as one line starting `dead job` (with the viewer,
+  event, and error), ready to alert on.
+- **A viewer was cut off:** when a viewer's Trakt login dies, the log
+  gains `viewer needs reconnect viewer=<id>` once, the configure
+  page flags the viewer, and `/healthz` counts it under
+  `needsReconnect`. Reconnecting logs `viewer reconnected`.
+- **Trakt changed a response shape:** a periodic read-only check
+  (at startup, then every 6 hours) validates the Trakt answers the
+  pull depends on. A shape change logs
+  `trakt shape drift viewer=<id> endpoint=<path> problem=<what>`,
+  sets `shapeDrift` in `/healthz`, and shows a banner on the
+  configure page until a later check passes again.
 - **Bad `PORT`/`WORKER_POLL_SECONDS`:** the addon exits at startup
   with a clear error naming the variable. Fix the value and restart.
 
 ## Checking it works
 
-- `GET /healthz` on the addon host reports whether the addon is up
-  and whether Trakt credentials are configured.
+- `GET /healthz` on the addon host reports whether the addon is up,
+  whether Trakt credentials are configured, and the failure counts
+  (`deadJobs`, `needsReconnect`, `pendingJobs`, `shapeDrift`).
 - Play a title for a few seconds in a Jellyfin client, pause, and
   stop. Trakt shows the title under your account's watching history
   once you finish it, and the paused title appears in AIOStreams'

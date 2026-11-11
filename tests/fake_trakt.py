@@ -203,6 +203,7 @@ class FakeTrakt:
         self.device_approved = False
         self.refresh_fails = False
         self.refresh_delay = 0.0
+        self.history_shape_broken = False
         self.username = "arno"
         self.slug = "arno"
         self.history: list[JsonDict] = []
@@ -485,6 +486,11 @@ class FakeTrakt:
                 for e in self.history
                 if e["kind"] == "episode"
             ]
+            if self.history_shape_broken:
+                for entry in entries:
+                    episode = entry.get("episode")
+                    if isinstance(episode, dict):
+                        episode.pop("season", None)
             return self._paginate(entries, query)
         match = re.fullmatch(r"/sync/history/(movies|shows|seasons|episodes)/(.+)", path)
         if method == "GET" and match:

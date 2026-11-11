@@ -1,4 +1,6 @@
+import contextlib
 import json
+import logging
 import os
 import sys
 import tempfile
@@ -15,6 +17,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 from aiostreams_trakt_addon.config import Config
 from aiostreams_trakt_addon.mapping import unix_to_iso
 from aiostreams_trakt_addon.server import App, make_handler, run
+from aiostreams_trakt_addon.trakt import NeedsReconnect
 from tests.fake_trakt import FakeTrakt
 
 AT = 1757441718
@@ -37,6 +40,39 @@ def http(method, url, body=None):
             return err.code, (json.loads(raw) if raw else None)
         except ValueError:
             return err.code, None
+
+
+class LogCapture(logging.Handler):
+    def __init__(self):
+        super().__init__(level=logging.DEBUG)
+        self.records = []
+
+    def emit(self, record):
+        self.records.append(record)
+
+    def messages(self, prefix=None, level=None):
+        out = []
+        for record in self.records:
+            if level is not None and record.levelno != level:
+                continue
+            text = record.getMessage()
+            if prefix is None or text.startswith(prefix):
+                out.append(text)
+        return out
+
+
+@contextlib.contextmanager
+def capture_logs():
+    logger = logging.getLogger("aiostreams_trakt_addon")
+    handler = LogCapture()
+    old_level = logger.level
+    logger.addHandler(handler)
+    logger.setLevel(logging.DEBUG)
+    try:
+        yield handler
+    finally:
+        logger.removeHandler(handler)
+        logger.setLevel(old_level)
 
 
 class TrackerTestCase(unittest.TestCase):
@@ -1493,7 +1529,27 @@ class DiscoveryTests(TrackerTestCase):
         self.assertEqual(self.discovered(), [])
         status, body = http("GET", f"{self.base}/viewers")
         self.assertEqual(status, 200)
-        self.assertEqual(body, [])
+        self.assertEqual(
+            body,
+            {
+                "viewers": [
+                    {
+                        "viewer": "",
+                        "connected": True,
+                        "username": "arno",
+                        "lastSeen": None,
+                        "owner": True,
+                        "deadJobs": 0,
+                        "needsReconnect": False,
+                        "lastDeadAt": None,
+                        "lastDeadEvent": None,
+                        "lastDeadError": None,
+                    }
+                ],
+                "drift": None,
+                "recentDead": None,
+            },
+        )
 
     def test_repeat_sighting_updates_last_seen_and_keeps_first_seen(self):
         http("GET", f"{self.base}/watch_state/pull.json?viewer=regular")
@@ -1525,20 +1581,36 @@ class DiscoveryTests(TrackerTestCase):
         self.assertEqual(status, 200)
         self.assertEqual(
             body,
-            [
-                {
-                    "viewer": "new",
-                    "connected": True,
-                    "username": "arno",
-                    "lastSeen": 2000,
-                },
-                {
-                    "viewer": "old",
-                    "connected": False,
-                    "username": None,
-                    "lastSeen": 1000,
-                },
-            ],
+            {
+                "viewers": [
+                    {
+                        "viewer": "new",
+                        "connected": True,
+                        "username": "arno",
+                        "lastSeen": 2000,
+                        "owner": False,
+                        "deadJobs": 0,
+                        "needsReconnect": False,
+                        "lastDeadAt": None,
+                        "lastDeadEvent": None,
+                        "lastDeadError": None,
+                    },
+                    {
+                        "viewer": "old",
+                        "connected": False,
+                        "username": None,
+                        "lastSeen": 1000,
+                        "owner": False,
+                        "deadJobs": 0,
+                        "needsReconnect": False,
+                        "lastDeadAt": None,
+                        "lastDeadEvent": None,
+                        "lastDeadError": None,
+                    },
+                ],
+                "drift": None,
+                "recentDead": None,
+            },
         )
 
     def test_viewers_endpoint_rejects_a_wrong_key(self):
@@ -1555,6 +1627,11 @@ class DiscoveryTests(TrackerTestCase):
         self.assertIn('fetch("viewers")', page)
         self.assertIn("Configuration owner", page)
         self.assertIn("viewer-row", page)
+        self.assertIn('id="notices"', page)
+        self.assertIn("renderNotices", page)
+        self.assertIn("Reconnect needed", page)
+        self.assertIn("failed permanently", page)
+        self.assertIn("Trakt changed a response shape", page)
 
 
 class PullTests(TrackerTestCase):
@@ -2005,6 +2082,264 @@ class PullTests(TrackerTestCase):
         self.process()
         _status, body = http("GET", f"{self.base}/watch_state/pull.json")
         self.assertEqual(body["watched"]["movies"], [])
+
+
+class ObservabilityTests(TrackerTestCase):
+    def healthz(self):
+        status, body = http("GET", f"http://127.0.0.1:{self.port}/healthz")
+        self.assertEqual(status, 200)
+        return body
+
+    def push_played_movie(self, viewer=None, event_id="o|1"):
+        status, _ = self.push(
+            self.played_movie(event_id=event_id), viewer=viewer,
+            type_="movie", path_id="tt0111161",
+        )
+        self.assertEqual(status, 204)
+
+    def test_healthz_starts_clean(self):
+        body = self.healthz()
+        self.assertEqual(body["status"], "ok")
+        self.assertTrue(body["ok"])
+        self.assertEqual(body["deadJobs"], 0)
+        self.assertEqual(body["needsReconnect"], 0)
+        self.assertEqual(body["pendingJobs"], 0)
+        self.assertFalse(body["shapeDrift"])
+
+    def test_healthz_counts_pending_dead_and_flagged(self):
+        self.connect_viewer("")
+        self.push_played_movie()
+        self.assertEqual(self.healthz()["pendingJobs"], 1)
+        self.fake.fail_modes["/sync/history"] = [("status", 400, None)]
+        self.process()
+        body = self.healthz()
+        self.assertEqual(body["pendingJobs"], 0)
+        self.assertEqual(body["deadJobs"], 1)
+        self.app.store.mark_needs_reconnect("")
+        self.assertEqual(self.healthz()["needsReconnect"], 1)
+
+    def test_healthz_shape_drift_flag_follows_checker_state(self):
+        self.connect_viewer("")
+        self.fake.history_shape_broken = True
+        self.fake.seed_history_episode(SHOW_IDS, 3, 7, AT)
+        self.assertFalse(self.healthz()["shapeDrift"])
+        self.app.shape_checker.maybe_run(int(time.time()))
+        self.assertTrue(self.healthz()["shapeDrift"])
+
+    def test_dead_job_line_for_scrobble_drop(self):
+        self.connect_viewer("")
+        self.fake.fail_modes["/scrobble/start"] = [("status", 500, None)]
+        event = {
+            "id": "o|scrobble",
+            "event": "start",
+            "scope": "movie",
+            "at": AT,
+            "metaId": "tt0111161",
+            "ids": dict(MOVIE_IDS),
+            "positionMs": 1000,
+            "durationMs": 2000,
+        }
+        self.push(event, type_="movie", path_id="tt0111161")
+        with capture_logs() as logs:
+            self.process()
+        dead = logs.messages(prefix="dead job", level=logging.ERROR)
+        self.assertEqual(len(dead), 1)
+        self.assertTrue(dead[0].startswith("dead job viewer= event=start error="))
+        self.assertIn("500", dead[0])
+        self.assertEqual(self.job_statuses(), ["dead"])
+
+    def test_dead_job_line_for_4xx_drop(self):
+        self.connect_viewer("")
+        self.fake.fail_modes["/sync/history"] = [("status", 422, None)]
+        self.push_played_movie()
+        with capture_logs() as logs:
+            self.process()
+        dead = logs.messages(prefix="dead job", level=logging.ERROR)
+        self.assertEqual(len(dead), 1)
+        self.assertTrue(dead[0].startswith("dead job viewer= event=played error="))
+        self.assertIn("422", dead[0])
+        self.assertEqual(self.job_statuses(), ["dead"])
+
+    def test_dead_job_line_after_retries_are_exhausted(self):
+        self.connect_viewer("")
+        self.fake.fail_paths.add("/sync/history")
+        self.push_played_movie()
+        self.app.store._write("UPDATE jobs SET attempts = 9")
+        with capture_logs() as logs:
+            self.process()
+        dead = logs.messages(prefix="dead job", level=logging.ERROR)
+        self.assertEqual(len(dead), 1)
+        self.assertIn("event=played", dead[0])
+        self.assertEqual(self.job_statuses(), ["dead"])
+
+    def test_dead_job_line_for_corrupt_payloads(self):
+        self.connect_viewer("")
+        now = int(time.time())
+        self.app.store._write(
+            "INSERT INTO jobs (viewer, payload, next_run_at, created_at) VALUES (?, ?, ?, ?)",
+            ("", "{not json", now, now),
+        )
+        self.app.store._write(
+            "INSERT INTO jobs (viewer, payload, next_run_at, created_at) VALUES (?, ?, ?, ?)",
+            ("", "[1,2,3]", now, now),
+        )
+        with capture_logs() as logs:
+            self.process()
+        dead = logs.messages(prefix="dead job", level=logging.ERROR)
+        self.assertEqual(len(dead), 2)
+        for line in dead:
+            self.assertIn("event=unknown", line)
+        self.assertEqual(self.job_statuses(), ["dead", "dead"])
+
+    def test_needs_reconnect_logs_once_on_transition_and_on_recovery(self):
+        self.app.store.ensure_viewer("sam")
+        with capture_logs() as logs:
+            self.app.store.mark_needs_reconnect("sam")
+            self.app.store.mark_needs_reconnect("sam")
+        flagged = logs.messages(prefix="viewer needs reconnect", level=logging.WARNING)
+        self.assertEqual(flagged, ["viewer needs reconnect viewer=sam"])
+        with capture_logs() as logs:
+            self.app.store.save_tokens("sam", "at1", "rt1", int(time.time()) + 3600)
+            self.app.store.save_tokens("sam", "at2", "rt2", int(time.time()) + 3600)
+        back = logs.messages(prefix="viewer reconnected", level=logging.INFO)
+        self.assertEqual(back, ["viewer reconnected viewer=sam"])
+
+    def test_repeated_refresh_failures_log_one_transition(self):
+        self.connect_viewer("", expires=int(time.time()) - 10)
+        self.fake.refresh_fails = True
+        with capture_logs() as logs:
+            for _ in range(2):
+                with self.assertRaises(NeedsReconnect):
+                    self.app.client.call("", "GET", "/sync/playback")
+        flagged = logs.messages(prefix="viewer needs reconnect", level=logging.WARNING)
+        self.assertEqual(flagged, ["viewer needs reconnect viewer="])
+
+    def test_viewers_payload_owner_entry_only_with_state(self):
+        status, body = http("GET", f"{self.base}/viewers")
+        self.assertEqual(status, 200)
+        self.assertEqual(body, {"viewers": [], "drift": None, "recentDead": None})
+        self.connect_viewer("")
+        status, body = http("GET", f"{self.base}/viewers")
+        owners = [entry for entry in body["viewers"] if entry["owner"]]
+        self.assertEqual(len(owners), 1)
+        self.assertEqual(owners[0]["viewer"], "")
+        self.assertTrue(owners[0]["connected"])
+        self.assertEqual(owners[0]["username"], "arno")
+
+    def test_viewers_payload_dead_fields_and_recent_dead(self):
+        self.connect_viewer("sam")
+        status, _ = http("GET", f"{self.base}/connect/status?viewer=sam")
+        self.assertEqual(status, 200)
+        self.fake.fail_modes["/sync/history"] = [("status", 422, None)]
+        self.push_played_movie(viewer="sam")
+        before = int(time.time())
+        self.process()
+        status, body = http("GET", f"{self.base}/viewers")
+        self.assertEqual(status, 200)
+        entries = {entry["viewer"]: entry for entry in body["viewers"]}
+        sam = entries["sam"]
+        self.assertEqual(sam["deadJobs"], 1)
+        self.assertEqual(sam["lastDeadEvent"], "played")
+        self.assertIn("422", sam["lastDeadError"])
+        self.assertGreaterEqual(sam["lastDeadAt"], before)
+        recent = body["recentDead"]
+        self.assertEqual(recent["viewer"], "sam")
+        self.assertEqual(recent["event"], "played")
+        self.assertEqual(recent["error"], sam["lastDeadError"])
+        self.assertEqual(recent["at"], sam["lastDeadAt"])
+        self.assertIsNone(body["drift"])
+
+    def seed_shape_data(self):
+        self.fake.seed_history_episode(SHOW_IDS, 3, 7, AT)
+        self.fake.seed_history_movie(MOVIE_IDS, AT)
+        self.fake.seed_watchlist("movie", MOVIE_IDS, AT)
+        self.fake.seed_hidden("dropped", SHOW_IDS, AT)
+
+    def test_shape_check_passes_against_the_healthy_fake(self):
+        self.connect_viewer("")
+        self.seed_shape_data()
+        with capture_logs() as logs:
+            self.app.shape_checker.maybe_run(int(time.time()))
+        self.assertEqual(self.app.shape_checker.drift, {})
+        self.assertEqual(logs.messages(prefix="trakt shape drift"), [])
+        calls = self.fake.calls_to("GET", "/sync/history/episodes")
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0]["query"].get("limit"), ["5"])
+        for path in (
+            "/sync/watched/movies",
+            "/sync/watchlist/movies/rank/asc",
+            "/users/hidden/dropped",
+        ):
+            self.assertEqual(len(self.fake.calls_to("GET", path)), 1, path)
+
+    def test_shape_check_sets_drift_and_logs_the_signature_once(self):
+        self.connect_viewer("")
+        self.seed_shape_data()
+        self.fake.history_shape_broken = True
+        now = int(time.time())
+        with capture_logs() as logs:
+            self.app.shape_checker.check_viewer("", now)
+            self.app.shape_checker.check_viewer("", now)
+        drifted = logs.messages(prefix="trakt shape drift", level=logging.ERROR)
+        self.assertEqual(
+            drifted,
+            [
+                "trakt shape drift viewer= endpoint=/sync/history/episodes "
+                "problem=entry missing episode.season"
+            ],
+        )
+        info = self.app.shape_checker.drift[""]
+        self.assertEqual(info.endpoint, "/sync/history/episodes")
+        self.assertEqual(info.problem, "entry missing episode.season")
+        _status, body = http("GET", f"{self.base}/viewers")
+        self.assertEqual(
+            body["drift"],
+            {
+                "endpoint": "/sync/history/episodes",
+                "problem": "entry missing episode.season",
+                "at": now,
+                "viewer": "",
+            },
+        )
+
+    def test_shape_check_clears_after_repair(self):
+        self.connect_viewer("")
+        self.seed_shape_data()
+        self.fake.history_shape_broken = True
+        self.app.shape_checker.check_viewer("", int(time.time()))
+        self.assertIn("", self.app.shape_checker.drift)
+        self.fake.history_shape_broken = False
+        with capture_logs() as logs:
+            self.app.shape_checker.check_viewer("", int(time.time()))
+        self.assertEqual(self.app.shape_checker.drift, {})
+        cleared = logs.messages(prefix="trakt shape drift cleared", level=logging.INFO)
+        self.assertEqual(cleared, ["trakt shape drift cleared viewer="])
+        _status, body = http("GET", f"{self.base}/viewers")
+        self.assertIsNone(body["drift"])
+
+    def test_shape_check_trakt_error_is_not_drift_and_keeps_state(self):
+        self.connect_viewer("")
+        self.seed_shape_data()
+        self.fake.history_shape_broken = True
+        self.app.shape_checker.check_viewer("", int(time.time()))
+        self.assertIn("", self.app.shape_checker.drift)
+        self.fake.history_shape_broken = False
+        self.fake.fail_paths.add("/sync/history/episodes")
+        with capture_logs() as logs:
+            self.app.shape_checker.check_viewer("", int(time.time()))
+        failed = logs.messages(prefix="trakt shape check failed", level=logging.WARNING)
+        self.assertEqual(len(failed), 1)
+        self.assertTrue(failed[0].startswith("trakt shape check failed viewer= error="))
+        self.assertIn("", self.app.shape_checker.drift)
+        self.assertEqual(logs.messages(prefix="trakt shape drift cleared"), [])
+
+    def test_shape_check_skips_unconnected_and_flagged_viewers(self):
+        self.app.store.ensure_viewer("ghost")
+        self.connect_viewer("sam")
+        self.app.store.mark_needs_reconnect("sam")
+        self.app.shape_checker.maybe_run(int(time.time()))
+        self.assertEqual(self.fake.calls, [])
+        self.assertEqual(self.app.shape_checker.drift, {})
 
 
 if __name__ == "__main__":

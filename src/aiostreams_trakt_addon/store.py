@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import sqlite3
 import threading
@@ -11,6 +12,8 @@ from dataclasses import dataclass
 from typing import Any
 
 from .mapping import JsonDict
+
+log = logging.getLogger("aiostreams_trakt_addon")
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS viewers (
@@ -48,7 +51,8 @@ CREATE TABLE IF NOT EXISTS jobs (
     next_run_at INTEGER NOT NULL,
     status TEXT NOT NULL DEFAULT 'pending',
     last_error TEXT,
-    created_at INTEGER NOT NULL
+    created_at INTEGER NOT NULL,
+    dead_at INTEGER
 );
 CREATE INDEX IF NOT EXISTS jobs_due ON jobs (status, next_run_at);
 CREATE INDEX IF NOT EXISTS jobs_viewer ON jobs (viewer);
@@ -153,6 +157,7 @@ class Job:
     status: str
     last_error: str | None
     created_at: int
+    dead_at: int | None
 
     @classmethod
     def from_row(cls, row: sqlite3.Row) -> Job:
@@ -166,6 +171,7 @@ class Job:
             status=str(row["status"]),
             last_error=row["last_error"],
             created_at=_int_or_zero(row["created_at"]),
+            dead_at=_opt_int(row["dead_at"]),
         )
 
 
@@ -209,6 +215,7 @@ class DiscoveredViewer:
     last_seen: int
     username: str | None
     connected: bool
+    needs_reconnect: bool
 
     @classmethod
     def from_row(cls, row: sqlite3.Row) -> DiscoveredViewer:
@@ -218,7 +225,43 @@ class DiscoveredViewer:
             last_seen=_int_or_zero(row["last_seen"]),
             username=row["username"],
             connected=bool(row["connected"]),
+            needs_reconnect=bool(row["needs_reconnect"]),
         )
+
+
+@dataclass(frozen=True)
+class HealthCounts:
+    dead_jobs: int
+    pending_jobs: int
+    needs_reconnect: int
+
+
+@dataclass(frozen=True)
+class DeadStats:
+    count: int
+    last_at: int | None
+    last_event: str | None
+    last_error: str | None
+
+
+@dataclass(frozen=True)
+class DeadJobInfo:
+    viewer: str
+    event: str
+    error: str | None
+    at: int
+
+
+def _job_event_name(payload: str) -> str:
+    try:
+        parsed = json.loads(payload)
+    except (TypeError, ValueError):
+        return "unknown"
+    if isinstance(parsed, dict):
+        name = parsed.get("event")
+        if isinstance(name, str) and name:
+            return name
+    return "unknown"
 
 
 def now_seconds() -> int:
@@ -236,6 +279,9 @@ class Store:
         self.wake: Any = None
         conn = self._conn()
         conn.executescript(SCHEMA)
+        columns = {row["name"] for row in conn.execute("PRAGMA table_info(jobs)")}
+        if "dead_at" not in columns:
+            conn.execute("ALTER TABLE jobs ADD COLUMN dead_at INTEGER")
         conn.commit()
 
     def _notify(self) -> None:
@@ -276,6 +322,66 @@ class Store:
         row = self._conn().execute("SELECT * FROM viewers WHERE viewer = ?", (viewer,)).fetchone()
         return Viewer.from_row(row) if row is not None else None
 
+    def viewers(self) -> list[Viewer]:
+        rows = self._conn().execute("SELECT * FROM viewers ORDER BY viewer").fetchall()
+        return [Viewer.from_row(row) for row in rows]
+
+    def health_counts(self) -> HealthCounts:
+        conn = self._conn()
+        dead = conn.execute(
+            "SELECT COUNT(*) AS n FROM jobs WHERE status = 'dead'"
+        ).fetchone()
+        pending = conn.execute(
+            "SELECT COUNT(*) AS n FROM jobs WHERE status = 'pending'"
+        ).fetchone()
+        flagged = conn.execute(
+            "SELECT COUNT(*) AS n FROM viewers WHERE needs_reconnect = 1"
+        ).fetchone()
+        return HealthCounts(
+            dead_jobs=int(dead["n"]),
+            pending_jobs=int(pending["n"]),
+            needs_reconnect=int(flagged["n"]),
+        )
+
+    def dead_job_stats(self) -> dict[str, DeadStats]:
+        conn = self._conn()
+        rows = conn.execute(
+            "SELECT viewer, COUNT(*) AS n, MAX(id) AS last_id FROM jobs "
+            "WHERE status = 'dead' GROUP BY viewer"
+        ).fetchall()
+        stats: dict[str, DeadStats] = {}
+        for row in rows:
+            last = conn.execute(
+                "SELECT payload, last_error, created_at, dead_at FROM jobs WHERE id = ?",
+                (row["last_id"],),
+            ).fetchone()
+            stats[str(row["viewer"])] = DeadStats(
+                count=int(row["n"]),
+                last_at=_opt_int(last["dead_at"]) or _opt_int(last["created_at"]),
+                last_event=_job_event_name(str(last["payload"])),
+                last_error=last["last_error"],
+            )
+        return stats
+
+    def recent_dead_job(self) -> DeadJobInfo | None:
+        row = (
+            self._conn()
+            .execute(
+                "SELECT * FROM jobs WHERE status = 'dead' "
+                "ORDER BY COALESCE(dead_at, created_at) DESC, id DESC LIMIT 1"
+            )
+            .fetchone()
+        )
+        if row is None:
+            return None
+        job = Job.from_row(row)
+        return DeadJobInfo(
+            viewer=job.viewer,
+            event=_job_event_name(job.payload),
+            error=job.last_error,
+            at=job.dead_at or job.created_at,
+        )
+
     def viewer_connected(self, viewer: str) -> bool:
         row = self.get_viewer(viewer)
         return bool(row and row.access_token and not row.needs_reconnect)
@@ -294,11 +400,15 @@ class Store:
     def save_tokens(
         self, viewer: str, access_token: str, refresh_token: str, expires_at: int
     ) -> None:
+        row = self.get_viewer(viewer)
+        was_flagged = bool(row and row.needs_reconnect)
         self._write(
             "UPDATE viewers SET access_token = ?, refresh_token = ?, expires_at = ?, "
             "needs_reconnect = 0 WHERE viewer = ?",
             (access_token, refresh_token, expires_at, viewer),
         )
+        if was_flagged:
+            log.info("viewer reconnected viewer=%s", viewer)
 
     def save_identity(self, viewer: str, username: str | None, slug: str | None) -> None:
         self._write(
@@ -307,7 +417,11 @@ class Store:
         )
 
     def mark_needs_reconnect(self, viewer: str) -> None:
+        row = self.get_viewer(viewer)
+        was_flagged = bool(row and row.needs_reconnect)
         self._write("UPDATE viewers SET needs_reconnect = 1 WHERE viewer = ?", (viewer,))
+        if not was_flagged:
+            log.warning("viewer needs reconnect viewer=%s", viewer)
 
     def save_pending_device(
         self,
@@ -393,10 +507,22 @@ class Store:
         self._write("UPDATE jobs SET status = 'done', last_error = NULL WHERE id = ?", (job_id,))
 
     def kill_job(self, job_id: int, error: str) -> None:
-        self._write(
-            "UPDATE jobs SET status = 'dead', last_error = ? WHERE id = ?",
-            (error, job_id),
+        row = (
+            self._conn()
+            .execute("SELECT viewer, payload FROM jobs WHERE id = ?", (job_id,))
+            .fetchone()
         )
+        self._write(
+            "UPDATE jobs SET status = 'dead', last_error = ?, dead_at = ? WHERE id = ?",
+            (error, now_seconds(), job_id),
+        )
+        if row is not None:
+            log.error(
+                "dead job viewer=%s event=%s error=%s",
+                str(row["viewer"]),
+                _job_event_name(str(row["payload"])),
+                error,
+            )
 
     def defer_job(self, job_id: int, attempts: int, next_run_at: int, error: str) -> None:
         self._write(
@@ -475,7 +601,8 @@ class Store:
                 "SELECT d.viewer AS viewer, d.first_seen AS first_seen, "
                 "d.last_seen AS last_seen, v.username AS username, "
                 "CASE WHEN v.access_token IS NOT NULL AND v.needs_reconnect = 0 "
-                "THEN 1 ELSE 0 END AS connected "
+                "THEN 1 ELSE 0 END AS connected, "
+                "COALESCE(v.needs_reconnect, 0) AS needs_reconnect "
                 "FROM discovered_viewers d "
                 "LEFT JOIN viewers v ON v.viewer = d.viewer "
                 "ORDER BY d.last_seen DESC"

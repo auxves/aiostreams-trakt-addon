@@ -20,6 +20,12 @@
         --accent-dark: #c8141b;
         --green: #35c26e;
         --green-text: #7be2a8;
+        --amber: #e8a33d;
+        --amber-text: #f2c169;
+        --rose: #e5534b;
+        --rose-text: #f1918a;
+        --violet: #9a7be0;
+        --violet-text: #c0aef0;
       }
       * {
         box-sizing: border-box;
@@ -149,6 +155,85 @@
         background: var(--green);
         box-shadow: 0 0 6px rgba(53, 194, 110, 0.8);
       }
+      .pill.warn {
+        color: var(--amber-text);
+        border-color: rgba(232, 163, 61, 0.4);
+        background: rgba(232, 163, 61, 0.1);
+      }
+      .pill.warn .dot {
+        background: var(--amber);
+        box-shadow: 0 0 6px rgba(232, 163, 61, 0.8);
+      }
+      .pill.failed {
+        color: var(--rose-text);
+        border-color: rgba(229, 83, 75, 0.4);
+        background: rgba(229, 83, 75, 0.1);
+      }
+      .pill.failed .dot {
+        background: var(--rose);
+        box-shadow: 0 0 6px rgba(229, 83, 75, 0.8);
+      }
+      .notices {
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+        margin-bottom: 24px;
+      }
+      .notices:empty {
+        display: none;
+      }
+      .notice {
+        display: flex;
+        gap: 12px;
+        padding: 13px 14px;
+        border-radius: 12px;
+        border: 1px solid var(--border);
+        border-left-width: 4px;
+        font-size: 0.9rem;
+      }
+      .notice-icon {
+        flex: none;
+        line-height: 1.4;
+      }
+      .notice strong {
+        display: block;
+        font-size: 0.93rem;
+        margin-bottom: 2px;
+      }
+      .notice p {
+        margin: 0;
+        color: var(--muted);
+      }
+      .notice code {
+        font-family:
+          ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+        font-size: 0.82em;
+        background: rgba(255, 255, 255, 0.07);
+        padding: 1px 5px;
+        border-radius: 5px;
+        color: var(--text);
+      }
+      .notice.failed {
+        border-left-color: var(--rose);
+        background: rgba(229, 83, 75, 0.07);
+      }
+      .notice.failed strong {
+        color: var(--rose-text);
+      }
+      .notice.warn {
+        border-left-color: var(--amber);
+        background: rgba(232, 163, 61, 0.07);
+      }
+      .notice.warn strong {
+        color: var(--amber-text);
+      }
+      .notice.drift {
+        border-left-color: var(--violet);
+        background: rgba(154, 123, 224, 0.08);
+      }
+      .notice.drift strong {
+        color: var(--violet-text);
+      }
       .empty-note {
         padding: 12px 14px;
         border: 1px dashed var(--border);
@@ -258,6 +343,7 @@
         The list shows every viewer id AIOStreams has sent this addon, plus the
         configuration owner.
       </p>
+      <div id="notices" class="notices"></div>
       <span class="section-label" id="viewersLabel">Viewers</span>
       <div id="viewerList" role="listbox" aria-labelledby="viewersLabel"></div>
       <label class="section-label" for="viewer">Or enter a viewer id</label>
@@ -281,9 +367,13 @@
       const btn = document.getElementById("start");
       const input = document.getElementById("viewer");
       const listEl = document.getElementById("viewerList");
+      const noticesEl = document.getElementById("notices");
       let viewer = "";
       let selected = null;
       let discovered = [];
+      let ownerEntry = null;
+      let driftInfo = null;
+      let recentDead = null;
       let ownerState = { connected: false, username: null };
       let pollTimer = null;
       let failures = 0;
@@ -354,15 +444,29 @@
         return new Date(epochSeconds * 1000).toLocaleDateString();
       }
 
-      function makePill(connected, username) {
+      function viewerLabel(id) {
+        return id === "" ? "the configuration owner" : id;
+      }
+
+      function makePill(entry) {
         const pill = document.createElement("span");
-        pill.className = "pill" + (connected ? " connected" : "");
         const dot = document.createElement("span");
         dot.className = "dot";
         const label = document.createElement("span");
-        label.textContent = connected
-          ? "Connected" + (username ? " · " + username : "")
-          : "Not connected";
+        if (entry.deadJobs > 0) {
+          pill.className = "pill failed";
+          label.textContent = entry.deadJobs + " failed";
+        } else if (entry.needsReconnect) {
+          pill.className = "pill warn";
+          label.textContent = "Reconnect needed";
+        } else if (entry.connected) {
+          pill.className = "pill connected";
+          label.textContent =
+            "Connected" + (entry.username ? " · " + entry.username : "");
+        } else {
+          pill.className = "pill";
+          label.textContent = "Not connected";
+        }
         pill.append(dot, label);
         return pill;
       }
@@ -382,7 +486,7 @@
         sub.className = "viewer-sub";
         sub.textContent = entry.sub;
         main.append(name, sub);
-        row.append(main, makePill(entry.connected, entry.username));
+        row.append(main, makePill(entry));
         row.addEventListener("click", () => pickViewer(entry.id));
         return row;
       }
@@ -395,15 +499,168 @@
         }
       }
 
+      function makeNotice(kind, icon, headline, bodyParts) {
+        const notice = document.createElement("div");
+        notice.className = "notice " + kind;
+        const iconEl = document.createElement("span");
+        iconEl.className = "notice-icon";
+        iconEl.textContent = icon;
+        const wrap = document.createElement("div");
+        const strong = document.createElement("strong");
+        strong.textContent = headline;
+        const body = document.createElement("p");
+        body.append(...bodyParts);
+        wrap.append(strong, body);
+        notice.append(iconEl, wrap);
+        return notice;
+      }
+
+      function codeSpan(text) {
+        const code = document.createElement("code");
+        code.textContent = text;
+        return code;
+      }
+
+      function traktStatus(errorText) {
+        if (typeof errorText !== "string") return null;
+        const match = /-> (\d{3})\b/.exec(errorText);
+        return match ? match[1] : null;
+      }
+
+      function deadNotice(total) {
+        const parts = [];
+        if (recentDead) {
+          const rel = relativeTime(recentDead.at);
+          const when = rel === "just now" ? "just now" : "about " + rel;
+          parts.push(
+            "Most recent: a " +
+              recentDead.event +
+              " mark for " +
+              viewerLabel(recentDead.viewer) +
+              ", " +
+              when +
+              ". ",
+          );
+          const status = traktStatus(recentDead.error);
+          parts.push(
+            status
+              ? "Trakt answered " +
+                  status +
+                  " and the event will not retry. "
+              : "The event will not retry. ",
+          );
+        }
+        parts.push(
+          "These marks are missing from Trakt. Full detail sits in the " +
+            "container log under ",
+          codeSpan("dead job"),
+          ".",
+        );
+        return makeNotice(
+          "failed",
+          "✕",
+          total + (total === 1 ? " event" : " events") + " failed permanently",
+          parts,
+        );
+      }
+
+      function reconnectNotice(entry) {
+        const who = entry.viewer;
+        const name = who === "" ? "Configuration owner" : who;
+        return makeNotice("warn", "⚠", name + " needs to reconnect", [
+          "Trakt refused the saved login for this viewer. Sync is paused " +
+            "for " +
+            viewerLabel(who) +
+            " and AIOStreams is holding the events. Select " +
+            viewerLabel(who) +
+            " below and connect again to resume.",
+        ]);
+      }
+
+      const DRIFT_PAUSE = {
+        "/sync/history/episodes":
+          "Watched imports pause for episode data until the addon " +
+          "understands the new shape.",
+        "/sync/watched/movies":
+          "Watched imports pause for movie data until the addon " +
+          "understands the new shape.",
+        "/sync/watchlist/movies/rank/asc":
+          "Watchlist imports pause until the addon understands the " +
+          "new shape.",
+        "/users/hidden/dropped":
+          "Dropped-show imports pause until the addon understands " +
+          "the new shape.",
+      };
+
+      function driftSentence(drift) {
+        const missing = /^entry missing (.+)$/.exec(drift.problem || "");
+        if (missing) return "entries with no " + missing[1];
+        if (drift.problem === "response is not a list") {
+          return "a response that is not a list";
+        }
+        if (drift.problem === "entry is not an object") {
+          return "entries that are not objects";
+        }
+        return "entries the addon cannot read";
+      }
+
+      function driftNotice() {
+        const endpoint = String(driftInfo.endpoint || "").replace(/^\//, "");
+        const pause =
+          DRIFT_PAUSE[driftInfo.endpoint] ||
+          "The affected imports pause until the addon understands " +
+            "the new shape.";
+        return makeNotice("drift", "◆", "Trakt changed a response shape", [
+          "The periodic check found " +
+            endpoint +
+            " " +
+            driftSentence(driftInfo) +
+            ". " +
+            pause +
+            " Detail sits in the container log under ",
+          codeSpan("trakt shape drift"),
+          ".",
+        ]);
+      }
+
+      function allEntries() {
+        const entries = discovered.slice();
+        if (ownerEntry) entries.unshift(ownerEntry);
+        return entries;
+      }
+
+      function renderNotices() {
+        noticesEl.replaceChildren();
+        const entries = allEntries();
+        const totalDead = entries.reduce(
+          (sum, entry) => sum + (entry.deadJobs || 0),
+          0,
+        );
+        if (totalDead > 0) noticesEl.append(deadNotice(totalDead));
+        for (const entry of entries) {
+          if (entry.needsReconnect) noticesEl.append(reconnectNotice(entry));
+        }
+        if (driftInfo) noticesEl.append(driftNotice());
+      }
+
       function renderViewers() {
         listEl.replaceChildren();
+        const owner = ownerEntry || {
+          viewer: "",
+          connected: ownerState.connected,
+          username: ownerState.username,
+          needsReconnect: false,
+          deadJobs: 0,
+        };
         listEl.append(
           makeRow({
             id: "",
             name: "Configuration owner",
             sub: "Default user of this AIOStreams configuration",
-            connected: ownerState.connected,
-            username: ownerState.username,
+            connected: owner.connected,
+            username: owner.username,
+            needsReconnect: owner.needsReconnect,
+            deadJobs: owner.deadJobs,
           }),
         );
         for (const entry of discovered) {
@@ -414,6 +671,8 @@
               sub: "Last seen " + relativeTime(entry.lastSeen),
               connected: entry.connected,
               username: entry.username,
+              needsReconnect: entry.needsReconnect,
+              deadJobs: entry.deadJobs,
             }),
           );
         }
@@ -428,6 +687,11 @@
         markSelected();
       }
 
+      function renderAll() {
+        renderNotices();
+        renderViewers();
+      }
+
       async function loadViewers() {
         try {
           const [listRes, ownerRes] = await Promise.all([
@@ -436,7 +700,13 @@
           ]);
           if (listRes.ok) {
             const data = await listRes.json();
-            if (Array.isArray(data)) discovered = data;
+            if (data && Array.isArray(data.viewers)) {
+              discovered = data.viewers.filter((entry) => !entry.owner);
+              ownerEntry =
+                data.viewers.find((entry) => entry.owner) || null;
+              driftInfo = data.drift || null;
+              recentDead = data.recentDead || null;
+            }
           }
           if (ownerRes.ok) {
             const status = await ownerRes.json();
@@ -448,7 +718,7 @@
         } catch (e) {
           // Keep the previous render when the addon cannot be reached.
         }
-        renderViewers();
+        renderAll();
       }
 
       function pickViewer(id) {
@@ -564,7 +834,7 @@
       input.addEventListener("keydown", (event) => {
         if (event.key === "Enter") startConnect();
       });
-      renderViewers();
+      renderAll();
       loadViewers();
     </script>
   </body>
