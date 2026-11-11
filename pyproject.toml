@@ -20,6 +20,9 @@ build-backend = "hatchling.build"
 [tool.hatch.version]
 source = "uv-dynamic-versioning"
 
+[tool.uv-dynamic-versioning]
+fallback-version = "0.0.0"
+
 # [tool.hatch.build.targets.wheel]
 # packages = ["aiostreams_trakt_addon"]
 
