@@ -1,0 +1,16 @@
+services:
+  trakt-tracker:
+    build: .
+    environment:
+      INSTALL_KEY: "replace-with-a-long-random-string"
+      TRAKT_CLIENT_ID: "your-trakt-app-client-id"
+      TRAKT_CLIENT_SECRET: "your-trakt-app-client-secret"
+      BASE_URL: "https://tracker.example.com"
+    ports:
+      - "8787:8787"
+    volumes:
+      - trakt-tracker-data:/data
+    restart: unless-stopped
+
+volumes:
+  trakt-tracker-data:
