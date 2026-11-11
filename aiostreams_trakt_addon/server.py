@@ -12,13 +12,13 @@ from .store import Store, now_seconds
 from .sync import SyncService
 from .trakt import TraktClient, TraktError
 
-log = logging.getLogger("trakt_tracker")
+log = logging.getLogger("aiostreams_trakt_addon")
 
 CONFIGURE_HTML = """<!DOCTYPE html>
 <html lang="en">
-<head><meta charset="utf-8"><title>Trakt Tracker - Connect</title></head>
+<head><meta charset="utf-8"><title>Trakt Addon for AIOStreams - Connect</title></head>
 <body>
-<h1>Trakt Tracker</h1>
+<h1>Trakt Addon for AIOStreams</h1>
 <p>This addon syncs AIOStreams watch state to Trakt. Connect each viewer once:
 enter the viewer id AIOStreams shows for the user (leave blank for the configuration
 owner), start the connect flow, then approve the code on Trakt.</p>

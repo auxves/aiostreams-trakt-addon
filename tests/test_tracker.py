@@ -11,9 +11,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-from trakt_tracker.config import Config
-from trakt_tracker.server import App, make_handler
-from trakt_tracker.sync import unix_to_iso
+from aiostreams_trakt_addon.config import Config
+from aiostreams_trakt_addon.server import App, make_handler
+from aiostreams_trakt_addon.sync import unix_to_iso
 
 AT = 1757441718
 SHOW_IDS = {"imdb": "tt0903747", "tmdb": "1396", "tvdb": "81189"}

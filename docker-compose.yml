@@ -1,5 +1,5 @@
 services:
-  trakt-tracker:
+  aiostreams-trakt-addon:
     build: .
     environment:
       INSTALL_KEY: "replace-with-a-long-random-string"
@@ -9,8 +9,8 @@ services:
     ports:
       - "8787:8787"
     volumes:
-      - trakt-tracker-data:/data
+      - aiostreams-trakt-addon-data:/data
     restart: unless-stopped
 
 volumes:
-  trakt-tracker-data:
+  aiostreams-trakt-addon-data:

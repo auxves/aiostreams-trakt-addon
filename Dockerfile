@@ -5,7 +5,7 @@ RUN useradd --create-home --uid 10001 tracker \
     && chown tracker:tracker /data
 
 WORKDIR /app
-COPY trakt_tracker /app/trakt_tracker
+COPY aiostreams_trakt_addon /app/aiostreams_trakt_addon
 
 USER tracker
 ENV DATA_DIR=/data PORT=8787
@@ -15,4 +15,4 @@ EXPOSE 8787
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s \
     CMD python3 -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8787/healthz')" || exit 1
 
-CMD ["python3", "-m", "trakt_tracker"]
+CMD ["python3", "-m", "aiostreams_trakt_addon"]

@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 
 from .trakt import NeedsReconnect, TraktError
 
-log = logging.getLogger("trakt_tracker")
+log = logging.getLogger("aiostreams_trakt_addon")
 
 BACKOFF_SECONDS = [30, 120, 600, 3600, 21600]
 MAX_ATTEMPTS = 10

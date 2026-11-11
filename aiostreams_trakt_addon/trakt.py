@@ -30,7 +30,7 @@ class TraktClient:
             "Content-Type": "application/json",
             "trakt-api-version": "2",
             "trakt-api-key": self._config.trakt_client_id,
-            "User-Agent": "aiostreams-trakt-tracker/1.0.0",
+            "User-Agent": "aiostreams-trakt-addon/1.0.0",
         }
         if access_token:
             headers["Authorization"] = f"Bearer {access_token}"

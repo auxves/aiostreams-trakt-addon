@@ -1,4 +1,4 @@
-# AIOStreams Trakt Tracker
+# Trakt Addon for AIOStreams
 
 A tracker addon that keeps AIOStreams and Trakt in sync, in both
 directions.
@@ -61,7 +61,7 @@ Good to know:
    ```
 
    Without Docker: set the same variables and run
-   `python3 -m trakt_tracker`.
+   `python3 -m aiostreams_trakt_addon`.
 
 2. Add the addon to AIOStreams using this manifest URL:
 

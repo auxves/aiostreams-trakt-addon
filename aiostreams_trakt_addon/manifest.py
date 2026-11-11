@@ -15,9 +15,9 @@ PUSH_EVENTS = [
 
 def build_manifest():
     return {
-        "id": "community.aiostreams.trakt-tracker",
+        "id": "community.aiostreams-trakt-addon",
         "version": "1.0.0",
-        "name": "Trakt Tracker",
+        "name": "Trakt Addon for AIOStreams",
         "description": "Syncs AIOStreams watch state to Trakt: scrobbles, history, watchlist, drops and ratings.",
         "types": ["movie", "series"],
         "resources": [
