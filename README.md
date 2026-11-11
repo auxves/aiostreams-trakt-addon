@@ -162,7 +162,7 @@ This repo is managed with [uv](https://docs.astral.sh/uv/). Python 3.11+
 is required (see `.python-version`).
 
 ```
-uv sync --extra dev   # install dev tools (ruff, mypy, pytest, coverage)
+uv sync               # install the project and its dev tools
 uv run pytest         # run the test suite (no network, no Trakt account)
 uv run ruff check .   # lint
 uv run mypy src  # type check

@@ -113,8 +113,8 @@ Expected results (verified 2026-11-11):
 
 - `uv run ruff check .` — All checks passed!
 - `uv run mypy src` — Success: no issues found in 11 source files
-- `uv run pytest` — 47 passed
-- `python3 -m unittest discover` — Ran 47 tests, OK
+- `uv run pytest` — 114 passed (plus 16 subtests)
+- `python3 -m unittest discover` — Ran 114 tests, OK
 
 The suite runs against a strict fake Trakt (`tests/fake_trakt.py`): any
 verb+path combination that does not exist in Trakt's API returns 404, and
