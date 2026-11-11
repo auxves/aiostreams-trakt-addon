@@ -41,7 +41,7 @@ class Config:
         self.trakt_api_base: str = env.get("TRAKT_API_BASE", "https://api.trakt.tv").rstrip("/")
         self.data_dir: str = env.get("DATA_DIR", "./data")
         self.port: int = _parse_port(env.get("PORT", "8787"))
-        self.worker_poll_seconds: float = _parse_poll_seconds(env.get("WORKER_POLL_SECONDS", "1"))
+        self.worker_poll_seconds: float = _parse_poll_seconds(env.get("WORKER_POLL_SECONDS", "0.5"))
 
     @property
     def trakt_configured(self) -> bool:

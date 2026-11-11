@@ -196,6 +196,12 @@ class TraktClient:
         )
 
     def call(self, viewer: str, method: str, path: str, body: JsonDict | None = None) -> Any:
+        data, _headers = self.call_full(viewer, method, path, body)
+        return data
+
+    def call_full(
+        self, viewer: str, method: str, path: str, body: JsonDict | None = None
+    ) -> tuple[Any, Any]:
         row = self._store.get_viewer(viewer)
         if row is None or not row["access_token"]:
             raise NeedsReconnect(f"viewer {viewer!r} is not connected")
@@ -207,11 +213,44 @@ class TraktClient:
         if expires_at <= int(time.time()) + REFRESH_SKEW_SECONDS:
             token = self.refresh(viewer)
         try:
-            _status, data, _headers = self._raw(method, path, body, access_token=token)
-            return data
+            _status, data, headers = self._raw(method, path, body, access_token=token)
+            return data, headers
         except TraktError as err:
             if err.status != 401:
                 raise
         token = self.refresh(viewer)
-        _status, data, _headers = self._raw(method, path, body, access_token=token)
-        return data
+        _status, data, headers = self._raw(method, path, body, access_token=token)
+        return data, headers
+
+    def identity(self, viewer: str) -> tuple[str | None, str | None]:
+        data = self.call(viewer, "GET", "/users/settings")
+        if not isinstance(data, dict):
+            return None, None
+        user = data.get("user")
+        if not isinstance(user, dict):
+            return None, None
+        username = user.get("username")
+        ids = user.get("ids")
+        slug = ids.get("slug") if isinstance(ids, dict) else None
+        return (
+            username if isinstance(username, str) else None,
+            slug if isinstance(slug, str) else None,
+        )
+
+    def get_all(self, viewer: str, path: str) -> list[Any]:
+        items: list[Any] = []
+        page = 1
+        while True:
+            sep = "&" if "?" in path else "?"
+            data, headers = self.call_full(viewer, "GET", f"{path}{sep}limit=250&page={page}")
+            if isinstance(data, list):
+                items.extend(data)
+            page_count = 1
+            if headers is not None:
+                try:
+                    page_count = int(headers.get("X-Pagination-Page-Count") or 1)
+                except (TypeError, ValueError):
+                    page_count = 1
+            if page >= page_count:
+                return items
+            page += 1

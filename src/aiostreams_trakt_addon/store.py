@@ -85,9 +85,14 @@ class Store:
         self._path = os.path.join(data_dir, "tracker.sqlite3")
         self._local = threading.local()
         self._write_lock = threading.Lock()
+        self.wake: Any = None
         conn = self._conn()
         conn.executescript(SCHEMA)
         conn.commit()
+
+    def _notify(self) -> None:
+        if self.wake is not None:
+            self.wake()
 
     def _conn(self) -> sqlite3.Connection:
         conn = getattr(self._local, "conn", None)
@@ -209,6 +214,7 @@ class Store:
                 (viewer, event_id, encoded, now_seconds(), now_seconds()),
             )
             conn.commit()
+            self._notify()
             return True
 
     def enqueue_event(self, viewer: str, event_id: str, payload: RowDict) -> None:
@@ -217,6 +223,7 @@ class Store:
             "VALUES (?, ?, ?, ?, ?)",
             (viewer, event_id, json.dumps(payload), now_seconds(), now_seconds()),
         )
+        self._notify()
 
     def due_jobs(self, limit: int = 20) -> list[RowDict]:
         query = """
