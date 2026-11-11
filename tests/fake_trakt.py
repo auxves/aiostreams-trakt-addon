@@ -3,7 +3,9 @@
 Route table: only verb+path combinations present in the spec resolve.
 Anything else returns 404 and is recorded in ``not_found`` so the suite can
 assert the addon never called a nonexistent endpoint. List endpoints
-paginate with a default limit of 10 when the caller passes no limit.
+paginate at a default limit of 100 when the caller passes no limit (the
+live sync behavior); an explicit limit is honored up to 250. Watched-show
+entries carry no seasons detail, matching the live response.
 """
 
 from __future__ import annotations
@@ -29,7 +31,8 @@ HIDDEN_SECTIONS = {
     "dropped",
 }
 
-DEFAULT_LIMIT = 10
+DEFAULT_LIMIT = 100
+MAX_LIMIT = 250
 
 
 def _iso(ts: int) -> str:
@@ -194,7 +197,6 @@ class FakeTrakt:
         self.calls: list[JsonDict] = []
         self.not_found: list[JsonDict] = []
         self.schema_errors: list[str] = []
-        self.extra_watched_shows: list[JsonDict] = []
         self.fail_paths: set[str] = set()
         self.fail_modes: dict[str, list[tuple[Any, ...]]] = {}
         self.latency_ms = 0.0
@@ -341,7 +343,7 @@ class FakeTrakt:
     def _paginate(
         self, entries: list[JsonDict], query: JsonDict
     ) -> tuple[int, list[JsonDict], JsonDict]:
-        limit = int(query.get("limit", [DEFAULT_LIMIT])[0])
+        limit = min(int(query.get("limit", [DEFAULT_LIMIT])[0]), MAX_LIMIT)
         page = int(query.get("page", [1])[0])
         total = len(entries)
         page_count = max(1, -(-total // limit)) if limit > 0 else 1
@@ -466,6 +468,24 @@ class FakeTrakt:
         if method == "POST" and path == "/sync/history/remove":
             deleted = self._history_remove(body or {})
             return 200, {"deleted": deleted}, None
+        if method == "GET" and path == "/sync/history/episodes":
+            entries = [
+                {
+                    "id": e["entry_id"],
+                    "watched_at": _iso(e["watched_at"]),
+                    "action": "watch",
+                    "type": "episode",
+                    "episode": {
+                        "season": e["season"],
+                        "number": e["episode"],
+                        "ids": dict(e["ids"]),
+                    },
+                    "show": {"ids": e["ids"]},
+                }
+                for e in self.history
+                if e["kind"] == "episode"
+            ]
+            return self._paginate(entries, query)
         match = re.fullmatch(r"/sync/history/(movies|shows|seasons|episodes)/(.+)", path)
         if method == "GET" and match:
             return self._history_get(match.group(1), match.group(2), query)
@@ -503,9 +523,7 @@ class FakeTrakt:
             return self._ratings_get(match.group(1), None, query)
         if method == "GET" and path in ("/sync/watched/movies", "/sync/watched/shows"):
             entries = self._watched(path.rsplit("/", 1)[1])
-            if path.endswith("/shows"):
-                entries = entries + self.extra_watched_shows
-            return 200, entries, None
+            return self._paginate(entries, query)
         if method == "GET" and path == "/sync/playback":
             return self._paginate(list(self.playback), query)
         if method == "GET" and path == "/sync/last_activities":
@@ -732,36 +750,24 @@ class FakeTrakt:
                     }
                 )
             return out
-        grouped: dict[str, dict[tuple[int, int], list[JsonDict]]] = {}
+        grouped: dict[str, list[JsonDict]] = {}
         show_ids: dict[str, JsonDict] = {}
         for e in self.history:
             if e["kind"] != "episode":
                 continue
             key = ids_key(e["ids"])
             show_ids[key] = e["ids"]
-            grouped.setdefault(key, {}).setdefault((e["season"], e["episode"]), []).append(e)
-        for key, episodes in grouped.items():
-            seasons: dict[int, list[JsonDict]] = {}
-            total = 0
-            latest = 0
-            for (season, number), entries in sorted(episodes.items()):
-                plays = len(entries)
-                total += plays
-                last = max(e["watched_at"] for e in entries)
-                latest = max(latest, last)
-                seasons.setdefault(season, []).append(
-                    {"number": number, "plays": plays, "last_watched_at": _iso(last)}
-                )
+            grouped.setdefault(key, []).append(e)
+        for key, entries in grouped.items():
+            latest = max(e["watched_at"] for e in entries)
             out.append(
                 {
-                    "plays": total,
+                    "plays": len(entries),
                     "last_watched_at": _iso(latest),
+                    "last_updated_at": _iso(latest),
+                    "reset_at": None,
                     "type": "show",
                     "show": {"ids": show_ids[key]},
-                    "seasons": [
-                        {"number": number, "episodes": eps}
-                        for number, eps in sorted(seasons.items())
-                    ],
                 }
             )
         return out

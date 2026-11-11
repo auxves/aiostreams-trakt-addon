@@ -149,23 +149,19 @@ class PullService:
         try:
             with ThreadPoolExecutor(max_workers=3) as pool:
                 movies_future = pool.submit(
-                    self._client.call, viewer, "GET", "/sync/watched/movies"
+                    self._client.get_all, viewer, "/sync/watched/movies"
                 )
-                shows_future = pool.submit(
-                    self._client.call, viewer, "GET", "/sync/watched/shows"
+                history_future = pool.submit(
+                    self._client.get_all, viewer, "/sync/history/episodes"
                 )
                 hidden_future = pool.submit(
                     self._client.get_all, viewer, "/users/hidden/dropped"
                 )
-                movies = movies_future.result() or []
-                shows = shows_future.result() or []
+                movies = movies_future.result()
+                history = history_future.result()
                 hidden = hidden_future.result()
         except (TraktError, NeedsReconnect):
             return None
-        if not isinstance(movies, list):
-            movies = []
-        if not isinstance(shows, list):
-            shows = []
         watched: JsonDict = {"movies": [], "episodes": [], "counts": {}, "nextUp": []}
         for entry in movies:
             if not isinstance(entry, dict):
@@ -173,36 +169,34 @@ class PullService:
             base = _entry_ids(entry, "movie").base
             if base is not None:
                 watched["movies"].append(base)
-        for entry in shows:
+        shows: dict[Ids, dict[str, Any]] = {}
+        for entry in history:
             if not isinstance(entry, dict):
+                continue
+            episode = entry.get("episode")
+            if not isinstance(episode, dict):
+                continue
+            season_no = mapping.as_int(episode.get("season"))
+            episode_no = mapping.as_int(episode.get("number"))
+            if season_no is None or episode_no is None:
                 continue
             ids = _entry_ids(entry, "show")
             base = ids.base
             if base is None:
                 continue
-            count = 0
-            last: tuple[int, int, int, str] | None = None
-            for season in entry.get("seasons") or []:
-                if not isinstance(season, dict):
-                    continue
-                season_no = mapping.as_int(season.get("number"))
-                for episode in season.get("episodes") or []:
-                    if not isinstance(episode, dict):
-                        continue
-                    if (episode.get("plays") or 0) < 1:
-                        continue
-                    episode_no = mapping.as_int(episode.get("number"))
-                    if season_no is None or episode_no is None:
-                        continue
-                    count += 1
-                    video = f"{base}:{season_no}:{episode_no}"
-                    watched["episodes"].append(video)
-                    stamp = mapping.iso_to_unix(episode.get("last_watched_at")) or 0
-                    candidate = (stamp, season_no, episode_no, video)
-                    if last is None or candidate > last:
-                        last = candidate
+            group = shows.setdefault(ids, {"seen": set(), "last": None})
+            group["seen"].add((season_no, episode_no))
+            stamp = mapping.iso_to_unix(entry.get("watched_at")) or 0
+            candidate = (stamp, season_no, episode_no, f"{base}:{season_no}:{episode_no}")
+            if group["last"] is None or candidate > group["last"]:
+                group["last"] = candidate
+        for ids, group in shows.items():
+            base = ids.base
+            for season_no, episode_no in sorted(group["seen"]):
+                watched["episodes"].append(f"{base}:{season_no}:{episode_no}")
             for form in ids.forms:
-                watched["counts"][form] = {"watched": count, "total": 0}
+                watched["counts"][form] = {"watched": len(group["seen"]), "total": 0}
+            last = group["last"]
             if last is not None:
                 next_up: JsonDict = {
                     "type": "series",
@@ -211,9 +205,8 @@ class PullService:
                     "season": last[1],
                     "episode": last[2],
                 }
-                anchor_at = last[0] or mapping.iso_to_unix(entry.get("last_watched_at"))
-                if anchor_at is not None:
-                    next_up["at"] = anchor_at
+                if last[0]:
+                    next_up["at"] = last[0]
                 watched["nextUp"].append(next_up)
         dropped: list[str] = []
         for entry in hidden:

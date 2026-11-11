@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 import httpx
@@ -219,19 +220,27 @@ class TraktClient:
         )
 
     def get_all(self, viewer: str, path: str) -> list[Any]:
+        sep = "&" if "?" in path else "?"
+
+        def fetch(page: int) -> tuple[Any, Any]:
+            return self.call_full(viewer, "GET", f"{path}{sep}limit=250&page={page}")
+
+        data, headers = fetch(1)
         items: list[Any] = []
-        page = 1
-        while True:
-            sep = "&" if "?" in path else "?"
-            data, headers = self.call_full(viewer, "GET", f"{path}{sep}limit=250&page={page}")
-            if isinstance(data, list):
-                items.extend(data)
-            page_count = 1
-            if headers is not None:
-                try:
-                    page_count = int(headers.get("X-Pagination-Page-Count") or 1)
-                except (TypeError, ValueError):
-                    page_count = 1
-            if page >= page_count:
-                return items
-            page += 1
+        if isinstance(data, list):
+            items.extend(data)
+        page_count = 1
+        if headers is not None:
+            try:
+                page_count = int(headers.get("X-Pagination-Page-Count") or 1)
+            except (TypeError, ValueError):
+                page_count = 1
+        if page_count <= 1:
+            return items
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            futures = [pool.submit(fetch, page) for page in range(2, page_count + 1)]
+            for future in futures:
+                page_data, _page_headers = future.result()
+                if isinstance(page_data, list):
+                    items.extend(page_data)
+        return items
