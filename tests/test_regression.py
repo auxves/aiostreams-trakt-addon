@@ -3,9 +3,10 @@
 import os
 import sys
 import time
-import unittest
 from datetime import UTC, datetime, timedelta
 from email.utils import format_datetime
+
+import pytest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
@@ -19,39 +20,54 @@ from aiostreams_trakt_addon.trakt import NeedsReconnect, TraktError
 from tests.test_tracker import AT, MOVIE_IDS, SHOW_IDS, TrackerTestCase, http
 
 
-class IdCollisionTests(unittest.TestCase):
-    def test_tmdb_tvdb_same_number_do_not_collide(self):
-        tmdb_ids = {"tmdb": "123"}
-        tvdb_ids = {"tvdb": "123"}
-        self.assertNotEqual(Ids.from_raw(tmdb_ids).base, Ids.from_raw(tvdb_ids).base)
-        self.assertEqual(Ids.from_raw(tmdb_ids).base, "tmdb:123")
-        self.assertEqual(Ids.from_raw(tvdb_ids).base, "tvdb:123")
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ({"tmdb": "123"}, "tmdb:123"),
+        ({"tvdb": "123"}, "tvdb:123"),
+    ],
+)
+def test_id_base_uses_the_id_space(raw, expected):
+    assert Ids.from_raw(raw).base == expected
 
 
-class RetryAfterTests(unittest.TestCase):
-    def test_parse_variants(self):
-        self.assertEqual(parse_retry_after("30"), 30)
-        self.assertEqual(parse_retry_after("30.0"), 30)
-        self.assertEqual(parse_retry_after("30s"), 30)
-        self.assertEqual(parse_retry_after(45), 45)
-        self.assertEqual(parse_retry_after(12.9), 12)
-        self.assertIsNone(parse_retry_after(None))
-        self.assertIsNone(parse_retry_after("soon"))
-        self.assertIsNone(parse_retry_after(""))
+def test_tmdb_and_tvdb_with_the_same_number_do_not_collide():
+    assert Ids.from_raw({"tmdb": "123"}).base != Ids.from_raw({"tvdb": "123"}).base
 
-    def test_http_date_variants(self):
-        future = format_datetime(datetime.now(UTC) + timedelta(seconds=90))
-        parsed = parse_retry_after(future)
-        self.assertIsNotNone(parsed)
-        self.assertTrue(80 <= parsed <= 90)
-        past = format_datetime(datetime.now(UTC) - timedelta(seconds=90))
-        self.assertEqual(parse_retry_after(past), 0)
 
-    def test_iso_to_unix_none_on_missing(self):
-        self.assertIsNone(iso_to_unix(None))
-        self.assertIsNone(iso_to_unix(""))
-        self.assertIsNone(iso_to_unix("not-a-date"))
-        self.assertIsInstance(iso_to_unix("2026-09-01T00:00:00.000Z"), int)
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("30", 30),
+        ("30.0", 30),
+        ("30s", 30),
+        (45, 45),
+        (12.9, 12),
+        (None, None),
+        ("soon", None),
+        ("", None),
+    ],
+)
+def test_parse_retry_after_variants(value, expected):
+    assert parse_retry_after(value) == expected
+
+
+def test_parse_retry_after_http_dates():
+    future = format_datetime(datetime.now(UTC) + timedelta(seconds=90))
+    parsed = parse_retry_after(future)
+    assert parsed is not None
+    assert 80 <= parsed <= 90
+    past = format_datetime(datetime.now(UTC) - timedelta(seconds=90))
+    assert parse_retry_after(past) == 0
+
+
+@pytest.mark.parametrize("value", [None, "", "not-a-date"])
+def test_iso_to_unix_none_on_missing(value):
+    assert iso_to_unix(value) is None
+
+
+def test_iso_to_unix_parses_timestamps():
+    assert isinstance(iso_to_unix("2026-09-01T00:00:00.000Z"), int)
 
 
 class RefreshTests(TrackerTestCase):
@@ -189,23 +205,21 @@ class PushValidationTests(TrackerTestCase):
         self.assertEqual(self.job_statuses(), ["done"])
 
 
-class ConfigValidationTests(unittest.TestCase):
-    def test_bad_port_raises(self):
-        with self.assertRaises(ConfigError):
-            Config.from_env({"PORT": "abc"})
-        with self.assertRaises(ConfigError):
-            Config.from_env({"PORT": "99999"})
+@pytest.mark.parametrize(
+    "env",
+    [{"PORT": "abc"}, {"PORT": "99999"}, {"WORKER_POLL_SECONDS": "-1"}],
+)
+def test_config_rejects_bad_values(env):
+    with pytest.raises(ConfigError):
+        Config.from_env(env)
 
-    def test_negative_poll_raises(self):
-        with self.assertRaises(ConfigError):
-            Config.from_env({"WORKER_POLL_SECONDS": "-1"})
 
-    def test_defaults(self):
-        cfg = Config.from_env({})
-        self.assertEqual(cfg.port, 8787)
-        self.assertEqual(cfg.worker_poll_seconds, 0.5)
-        self.assertFalse(cfg.trakt_configured)
-        self.assertTrue(Config.from_env({"TRAKT_CLIENT_ID": "x"}).trakt_configured)
+def test_config_defaults():
+    cfg = Config.from_env({})
+    assert cfg.port == 8787
+    assert cfg.worker_poll_seconds == 0.5
+    assert not cfg.trakt_configured
+    assert Config.from_env({"TRAKT_CLIENT_ID": "x"}).trakt_configured
 
 
 class DeviceIntervalTests(TrackerTestCase):
@@ -215,7 +229,3 @@ class DeviceIntervalTests(TrackerTestCase):
         self.assertEqual(status, 200)
         pending = self.app.store.get_pending_device("sam")
         self.assertGreaterEqual(pending.interval_seconds, 1)
-
-
-if __name__ == "__main__":
-    unittest.main()

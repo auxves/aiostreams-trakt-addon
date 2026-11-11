@@ -63,8 +63,8 @@ Good to know:
    docker compose up -d
    ```
 
-   Without Docker: set the same variables and run
-   `python3 -m aiostreams_trakt_addon`.
+   Without Docker: set the same variables, install the project with
+   uv (see Development), and run `uv run aiostreams-trakt-addon`.
 
 2. Add the addon to AIOStreams using this manifest URL:
 
@@ -159,7 +159,9 @@ checkpoint is complete.
 ## Development
 
 This repo is managed with [uv](https://docs.astral.sh/uv/). Python 3.11+
-is required (see `.python-version`).
+is required (see `.python-version`). The addon's only runtime dependency
+is [httpx](https://www.python-httpx.org/); everything else is the Python
+standard library.
 
 ```
 uv sync               # install the project and its dev tools
