@@ -2,13 +2,12 @@
 
 from __future__ import annotations
 
-import json
 import logging
 import threading
 import time
-import urllib.error
-import urllib.request
 from typing import Any
+
+import httpx
 
 from . import __version__
 from .config import Config
@@ -47,6 +46,21 @@ class TraktClient:
         self._store = store
         self._refresh_locks: dict[str, threading.Lock] = {}
         self._refresh_locks_guard = threading.Lock()
+        self._http = httpx.Client(
+            base_url=config.trakt_api_base,
+            timeout=REQUEST_TIMEOUT_SECONDS,
+            trust_env=False,
+            headers={
+                "Content-Type": "application/json",
+                "Accept": "application/json",
+                "trakt-api-version": "2",
+                "trakt-api-key": config.trakt_client_id,
+                "User-Agent": f"aiostreams-trakt-addon/{__version__}",
+            },
+        )
+
+    def close(self) -> None:
+        self._http.close()
 
     def _raw(
         self,
@@ -54,50 +68,37 @@ class TraktClient:
         path: str,
         body: JsonDict | None = None,
         access_token: str | None = None,
-    ) -> tuple[int, Any, Any]:
-        url = self._config.trakt_api_base + path
-        data: bytes | None = None
-        headers = {
-            "Content-Type": "application/json",
-            "Accept": "application/json",
-            "trakt-api-version": "2",
-            "trakt-api-key": self._config.trakt_client_id,
-            "User-Agent": f"aiostreams-trakt-addon/{__version__}",
-        }
-        if access_token:
-            headers["Authorization"] = f"Bearer {access_token}"
-        if body is not None:
-            data = json.dumps(body).encode("utf-8")
-        req = urllib.request.Request(url, data=data, headers=headers, method=method)
+    ) -> tuple[int, Any, httpx.Headers]:
+        headers = {"Authorization": f"Bearer {access_token}"} if access_token else None
         try:
-            with urllib.request.urlopen(req, timeout=REQUEST_TIMEOUT_SECONDS) as resp:
-                raw = resp.read()
-                parsed: Any = None
-                if raw:
-                    try:
-                        parsed = json.loads(raw)
-                    except json.JSONDecodeError:
-                        raise TraktError(
-                            resp.status, f"Trakt {method} {path} returned non-JSON body"
-                        ) from None
-                return resp.status, parsed, resp.headers
-        except urllib.error.HTTPError as err:
-            raw = err.read()
+            resp = self._http.request(method, path, json=body, headers=headers)
+        except httpx.TransportError as err:
+            raise TraktError(0, f"Trakt {method} {path} network error: {err}") from None
+        if resp.status_code >= 400:
             parsed_error: Any = None
-            if raw:
+            if resp.content:
                 try:
-                    parsed_error = json.loads(raw)
+                    parsed_error = resp.json()
                 except ValueError:
                     parsed_error = None
-            retry_after = err.headers.get("Retry-After") if err.headers else None
-            log.warning("Trakt %s %s -> %s (retry_after=%s)", method, path, err.code, retry_after)
+            retry_after = resp.headers.get("Retry-After")
+            log.warning(
+                "Trakt %s %s -> %s (retry_after=%s)", method, path, resp.status_code, retry_after
+            )
             raise TraktError(
-                err.code,
-                f"Trakt {method} {path} -> {err.code}: {parsed_error}",
+                resp.status_code,
+                f"Trakt {method} {path} -> {resp.status_code}: {parsed_error}",
                 retry_after=retry_after,
             ) from None
-        except urllib.error.URLError as err:
-            raise TraktError(0, f"Trakt {method} {path} network error: {err.reason}") from None
+        parsed: Any = None
+        if resp.content:
+            try:
+                parsed = resp.json()
+            except ValueError:
+                raise TraktError(
+                    resp.status_code, f"Trakt {method} {path} returned non-JSON body"
+                ) from None
+        return resp.status_code, parsed, resp.headers
 
     def _client_auth(self) -> JsonDict:
         auth: JsonDict = {"client_id": self._config.trakt_client_id}
@@ -113,7 +114,7 @@ class TraktClient:
             raise TraktError(0, "Trakt device code response was not JSON")
         return data
 
-    def device_token(self, device_code: str) -> tuple[int, Any, Any]:
+    def device_token(self, device_code: str) -> tuple[int, Any, httpx.Headers]:
         return self._raw(
             "POST",
             "/oauth/device/token",
@@ -188,7 +189,7 @@ class TraktClient:
 
     def call_full(
         self, viewer: str, method: str, path: str, body: JsonDict | None = None
-    ) -> tuple[Any, Any]:
+    ) -> tuple[Any, httpx.Headers]:
         row = self._store.get_viewer(viewer)
         if row is None or not row["access_token"]:
             raise NeedsReconnect(f"viewer {viewer!r} is not connected")

@@ -87,6 +87,7 @@ class App:
 
     def close(self) -> None:
         self.stop_worker()
+        self.client.close()
         self.store.close()
 
     def viewer_known(self, viewer: str) -> bool:
