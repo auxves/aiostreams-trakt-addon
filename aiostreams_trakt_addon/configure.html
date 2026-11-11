@@ -1,0 +1,269 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Trakt Addon for AIOStreams - Connect</title>
+    <style>
+      :root {
+        color-scheme: light dark;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        font-family:
+          -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica,
+          Arial, sans-serif;
+        line-height: 1.5;
+        background: #f6f7f9;
+        color: #1a1d21;
+        display: flex;
+        justify-content: center;
+        padding: 40px 16px;
+      }
+      @media (prefers-color-scheme: dark) {
+        body {
+          background: #121417;
+          color: #e8eaed;
+        }
+      }
+      .card {
+        width: 100%;
+        max-width: 520px;
+        background: #fff;
+        border: 1px solid #e2e5ea;
+        border-radius: 12px;
+        padding: 28px;
+        box-shadow: 0 4px 16px rgba(0, 0, 0, 0.06);
+      }
+      @media (prefers-color-scheme: dark) {
+        .card {
+          background: #1c1f24;
+          border-color: #2e333b;
+          box-shadow: none;
+        }
+      }
+      h1 {
+        font-size: 1.35rem;
+        margin: 0 0 8px;
+      }
+      p {
+        margin: 0 0 20px;
+        color: #5b6470;
+        font-size: 0.95rem;
+      }
+      @media (prefers-color-scheme: dark) {
+        p {
+          color: #a9b0ba;
+        }
+      }
+      label {
+        display: block;
+        font-size: 0.85rem;
+        font-weight: 600;
+        margin-bottom: 6px;
+      }
+      .row {
+        display: flex;
+        gap: 8px;
+      }
+      input {
+        flex: 1;
+        padding: 10px 12px;
+        font-size: 1rem;
+        border: 1px solid #cbd2dc;
+        border-radius: 8px;
+        background: inherit;
+        color: inherit;
+      }
+      input:focus {
+        outline: 2px solid #ed1c24;
+        outline-offset: 1px;
+        border-color: #ed1c24;
+      }
+      button {
+        padding: 10px 16px;
+        font-size: 0.95rem;
+        font-weight: 600;
+        border: 0;
+        border-radius: 8px;
+        background: #ed1c24;
+        color: #fff;
+        cursor: pointer;
+        white-space: nowrap;
+      }
+      button:hover {
+        background: #c8141b;
+      }
+      button:disabled {
+        opacity: 0.6;
+        cursor: default;
+      }
+      #out {
+        margin-top: 16px;
+        padding: 14px;
+        border-radius: 8px;
+        background: #f1f3f6;
+        font-size: 0.92rem;
+        white-space: pre-wrap;
+        word-break: break-word;
+        display: none;
+      }
+      @media (prefers-color-scheme: dark) {
+        #out {
+          background: #262b32;
+        }
+      }
+      #out.show {
+        display: block;
+      }
+      #out.success {
+        background: #e6f4ea;
+        border: 1px solid #a3d9b1;
+      }
+      #out.error {
+        background: #fce8e9;
+        border: 1px solid #f1aeb0;
+      }
+      @media (prefers-color-scheme: dark) {
+        #out.success {
+          background: #1a3325;
+          border-color: #2d5a3f;
+        }
+        #out.error {
+          background: #3a1f21;
+          border-color: #6b2f32;
+        }
+      }
+      .code {
+        font-size: 1.6rem;
+        font-weight: 800;
+        letter-spacing: 0.15em;
+        margin: 8px 0;
+      }
+      a {
+        color: #ed1c24;
+      }
+      .hint {
+        margin-top: 16px;
+        font-size: 0.8rem;
+        color: #8a94a0;
+      }
+    </style>
+  </head>
+  <body>
+    <main class="card">
+      <h1>Trakt Addon for AIOStreams</h1>
+      <p>
+        Syncs AIOStreams watch state to Trakt. Connect each viewer once: enter
+        the viewer id AIOStreams shows for the user (leave blank for the
+        configuration owner), start the connect flow, then approve the code on
+        Trakt.
+      </p>
+      <label for="viewer">Viewer id</label>
+      <div class="row">
+        <input
+          id="viewer"
+          type="text"
+          placeholder="User name in all lower case"
+          autocomplete="off"
+        />
+        <button id="start" type="button">Connect</button>
+      </div>
+      <div id="out" role="status"></div>
+      <div class="hint">
+        Keep this tab open until Trakt confirms the connection.
+      </div>
+    </main>
+    <script>
+      const out = document.getElementById("out");
+      const btn = document.getElementById("start");
+      let viewer = "";
+      function show(msg, cls) {
+        out.className = "show" + (cls ? " " + cls : "");
+        out.innerHTML = msg;
+      }
+      async function poll() {
+        let res;
+        try {
+          res = await fetch(
+            "connect/status?viewer=" + encodeURIComponent(viewer),
+          );
+        } catch (e) {
+          show("Connection lost. Retrying&hellip;");
+          setTimeout(poll, 3000);
+          return;
+        }
+        const data = await res.json();
+        if (data.status === "connected") {
+          const who = data.username || viewer || "owner";
+          show(
+            "&#10003; Connected as <strong></strong>. You can close this tab.".replace(
+              "<strong></strong>",
+              "<strong>" + who.replace(/</g, "&lt;") + "</strong>",
+            ),
+            "success",
+          );
+          btn.disabled = false;
+          btn.textContent = "Connect";
+          return;
+        }
+        if (data.status === "expired") {
+          show(
+            "The code expired or was denied. Press Connect to start again.",
+            "error",
+          );
+          btn.disabled = false;
+          btn.textContent = "Connect";
+          return;
+        }
+        setTimeout(poll, 3000);
+      }
+      btn.addEventListener("click", async () => {
+        viewer = document.getElementById("viewer").value.trim();
+        btn.disabled = true;
+        btn.textContent = "Waiting…";
+        show("Requesting a code from Trakt&hellip;");
+        let res;
+        try {
+          res = await fetch("connect/start", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ viewer: viewer }),
+          });
+        } catch (e) {
+          show("Error: could not reach the addon.", "error");
+          btn.disabled = false;
+          btn.textContent = "Connect";
+          return;
+        }
+        const data = await res.json();
+        if (!res.ok) {
+          show(
+            "Error: " + ((data.error || res.status) + "").replace(/</g, "&lt;"),
+            "error",
+          );
+          btn.disabled = false;
+          btn.textContent = "Connect";
+          return;
+        }
+        const url = (
+          data.verification_url || "https://trakt.tv/activate"
+        ).replace(/</g, "&lt;");
+        const code = (data.user_code || "").replace(/</g, "&lt;");
+        show(
+          'Go to <a href="' +
+            url +
+            '" target="_blank" rel="noopener">' +
+            url +
+            '</a> and enter:<div class="code">' +
+            code +
+            "</div>Waiting for approval&hellip;",
+        );
+        setTimeout(poll, 3000);
+      });
+    </script>
+  </body>
+</html>

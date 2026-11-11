@@ -5,6 +5,7 @@ import threading
 import time
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
 from .manifest import build_manifest
@@ -14,52 +15,11 @@ from .trakt import TraktClient, TraktError
 
 log = logging.getLogger("aiostreams_trakt_addon")
 
-CONFIGURE_HTML = """<!DOCTYPE html>
-<html lang="en">
-<head><meta charset="utf-8"><title>Trakt Addon for AIOStreams - Connect</title></head>
-<body>
-<h1>Trakt Addon for AIOStreams</h1>
-<p>This addon syncs AIOStreams watch state to Trakt. Connect each viewer once:
-enter the viewer id AIOStreams shows for the user (leave blank for the configuration
-owner), start the connect flow, then approve the code on Trakt.</p>
-<label>Viewer id <input id="viewer" type="text" placeholder="(blank = owner)"></label>
-<button id="start" type="button">Connect to Trakt</button>
-<pre id="out"></pre>
-<script>
-const out = document.getElementById('out');
-let viewer = '';
-async function poll() {
-  const res = await fetch('connect/status?viewer=' + encodeURIComponent(viewer));
-  const data = await res.json();
-  if (data.status === 'connected') {
-    out.textContent = 'Connected as ' + (data.username || viewer || 'owner') + '.';
-    return;
-  }
-  if (data.status === 'expired') {
-    out.textContent = 'The code expired or was denied. Start again.';
-    return;
-  }
-  setTimeout(poll, 3000);
-}
-document.getElementById('start').addEventListener('click', async () => {
-  viewer = document.getElementById('viewer').value.trim();
-  const res = await fetch('connect/start', {
-    method: 'POST',
-    headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify({viewer: viewer})
-  });
-  const data = await res.json();
-  if (!res.ok) {
-    out.textContent = 'Error: ' + (data.error || res.status);
-    return;
-  }
-  out.textContent = 'Go to ' + data.verification_url + ' and enter code: ' + data.user_code;
-  setTimeout(poll, 3000);
-});
-</script>
-</body>
-</html>
-"""
+_CONFIGURE_HTML_PATH = Path(__file__).with_name("configure.html")
+
+
+def load_configure_html():
+    return _CONFIGURE_HTML_PATH.read_text(encoding="utf-8")
 
 
 class App:
@@ -145,7 +105,10 @@ class App:
             self.store.save_identity(viewer, me.get("username"), slug)
         except Exception:
             log.exception("could not read Trakt identity for viewer %s", viewer)
-        return {"status": "connected", "username": (self.store.get_viewer(viewer) or {}).get("username")}
+        return {
+            "status": "connected",
+            "username": (self.store.get_viewer(viewer) or {}).get("username"),
+        }
 
 
 def make_handler(app):
@@ -186,11 +149,14 @@ def make_handler(app):
             parts = [unquote(p) for p in parsed.path.split("/") if p != ""]
             query = parse_qs(parsed.query)
             if parsed.path == "/healthz":
-                self._send(200, {
-                    "ok": True,
-                    "trakt_configured": config.trakt_configured,
-                    "viewers_connected": app.store.connected_viewer_count(),
-                })
+                self._send(
+                    200,
+                    {
+                        "ok": True,
+                        "trakt_configured": config.trakt_configured,
+                        "viewers_connected": app.store.connected_viewer_count(),
+                    },
+                )
                 return
             if not parts or not self._key_ok(parts[0]):
                 self._send(404, {"error": "not found"})
@@ -199,7 +165,7 @@ def make_handler(app):
             if rest == ["manifest.json"]:
                 self._send(200, build_manifest())
             elif rest == ["configure"]:
-                self._send(200, CONFIGURE_HTML, "text/html; charset=utf-8")
+                self._send(200, load_configure_html(), "text/html; charset=utf-8")
             elif rest == ["connect", "status"]:
                 viewer = (query.get("viewer") or [""])[0]
                 self._send(200, app.connect_status(viewer))
@@ -231,7 +197,12 @@ def make_handler(app):
                 else:
                     self._send(200, result)
                 return
-            if len(rest) == 4 and rest[0] == "watch_state" and rest[1] == "push" and rest[3].endswith(".json"):
+            if (
+                len(rest) == 4
+                and rest[0] == "watch_state"
+                and rest[1] == "push"
+                and rest[3].endswith(".json")
+            ):
                 viewer = (query.get("viewer") or [""])[0]
                 self._handle_push(viewer)
                 return
@@ -257,13 +228,19 @@ def make_handler(app):
 
 
 def run(config):
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
+    logging.basicConfig(
+        level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s"
+    )
     if not config.install_key:
         raise SystemExit("INSTALL_KEY is required")
     app = App(config)
     app.start_worker()
     server = ThreadingHTTPServer(("0.0.0.0", config.port), make_handler(app))
-    log.info("trakt tracker listening on port %s (trakt_configured=%s)", config.port, config.trakt_configured)
+    log.info(
+        "trakt tracker listening on port %s (trakt_configured=%s)",
+        config.port,
+        config.trakt_configured,
+    )
     try:
         server.serve_forever()
     except KeyboardInterrupt:
