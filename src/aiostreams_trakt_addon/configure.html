@@ -234,6 +234,33 @@
       .notice.drift strong {
         color: var(--violet-text);
       }
+      .notice button.dismiss {
+        flex: none;
+        align-self: center;
+        margin-left: auto;
+        padding: 7px 12px;
+        font: inherit;
+        font-size: 0.82rem;
+        font-weight: 600;
+        color: var(--muted);
+        background: transparent;
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        cursor: pointer;
+        transition:
+          background 0.15s ease,
+          border-color 0.15s ease,
+          color 0.15s ease;
+      }
+      .notice button.dismiss:hover:not(:disabled) {
+        color: var(--text);
+        background: rgba(255, 255, 255, 0.05);
+        border-color: var(--border-hover);
+      }
+      .notice button.dismiss:disabled {
+        opacity: 0.55;
+        cursor: default;
+      }
       .empty-note {
         padding: 12px 14px;
         border: 1px dashed var(--border);
@@ -556,12 +583,19 @@
           codeSpan("dead job"),
           ".",
         );
-        return makeNotice(
+        const notice = makeNotice(
           "failed",
           "✕",
           total + (total === 1 ? " event" : " events") + " failed permanently",
           parts,
         );
+        const dismiss = document.createElement("button");
+        dismiss.type = "button";
+        dismiss.className = "dismiss";
+        dismiss.textContent = "Dismiss";
+        dismiss.addEventListener("click", () => dismissDeadJobs(dismiss));
+        notice.append(dismiss);
+        return notice;
       }
 
       function reconnectNotice(entry) {
@@ -719,6 +753,19 @@
           // Keep the previous render when the addon cannot be reached.
         }
         renderAll();
+      }
+
+      async function dismissDeadJobs(button) {
+        button.disabled = true;
+        try {
+          const res = await fetch("dead-jobs/dismiss", { method: "POST" });
+          if (!res.ok) throw new Error("bad status " + res.status);
+          await res.json();
+          loadViewers();
+        } catch (e) {
+          button.disabled = false;
+          showText("Could not dismiss the failed events. Try again.", "error");
+        }
       }
 
       function pickViewer(id) {

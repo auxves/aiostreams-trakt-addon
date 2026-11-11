@@ -143,7 +143,10 @@ checkpoint is complete.
   count: a scrobble that Trakt rejects logs
   `dropped scrobble viewer=<id> event=<name> error=<error>` at
   warning level instead, and never raises `deadJobs`, the banner, or
-  a failed pill.
+  a failed pill. The banner carries a Dismiss button that deletes
+  the dead rows through a keyed `POST /<key>/dead-jobs/dismiss`;
+  the addon also clears dead jobs on startup. The container log
+  lines remain the permanent record either way.
 - **A viewer was cut off:** when a viewer's Trakt login dies, the log
   gains `viewer needs reconnect viewer=<id>` once, the configure
   page flags the viewer, and `/healthz` counts it under

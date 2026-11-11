@@ -1642,6 +1642,9 @@ class DiscoveryTests(TrackerTestCase):
         self.assertIn("Reconnect needed", page)
         self.assertIn("failed permanently", page)
         self.assertIn("Trakt changed a response shape", page)
+        self.assertIn('fetch("dead-jobs/dismiss"', page)
+        self.assertIn("Dismiss", page)
+        self.assertIn("dismissDeadJobs", page)
 
 
 class PullTests(TrackerTestCase):
@@ -2233,6 +2236,131 @@ class ObservabilityTests(TrackerTestCase):
         owners = [entry for entry in body["viewers"] if entry["owner"]]
         self.assertEqual(owners[0]["deadJobs"], 1)
         self.assertEqual(owners[0]["lastDeadEvent"], "played")
+
+    def dismiss(self, key="testkey"):
+        return http(
+            "POST", f"http://127.0.0.1:{self.port}/{key}/dead-jobs/dismiss"
+        )
+
+    def make_dead_played_job(self, viewer=None, event_id="o|1"):
+        self.connect_viewer(viewer or "")
+        self.fake.fail_modes["/sync/history"] = [("status", 422, None)]
+        self.push_played_movie(viewer=viewer, event_id=event_id)
+        self.process()
+        self.assertEqual(self.healthz()["deadJobs"], 1)
+
+    def make_dead_scrobble_job(self, viewer="sam"):
+        self.connect_viewer(viewer)
+        self.fake.fail_modes["/scrobble/start"] = [("status", 500, None)]
+        event = {
+            "id": "o|scrobble-dismiss",
+            "event": "start",
+            "scope": "movie",
+            "at": AT,
+            "metaId": "tt0111161",
+            "ids": dict(MOVIE_IDS),
+            "positionMs": 1000,
+            "durationMs": 2000,
+        }
+        self.push(event, viewer=viewer, type_="movie", path_id="tt0111161")
+        self.process()
+        self.assertEqual(self.job_statuses(), ["dead"])
+
+    def test_dismiss_rejects_a_wrong_key(self):
+        self.make_dead_played_job()
+        status, _ = self.dismiss(key="wrongkey")
+        self.assertEqual(status, 404)
+        self.assertEqual(self.healthz()["deadJobs"], 1)
+
+    def test_dismiss_with_no_dead_jobs_returns_zero(self):
+        with capture_logs() as logs:
+            status, body = self.dismiss()
+        self.assertEqual(status, 200)
+        self.assertEqual(body, {"dismissed": 0})
+        self.assertEqual(
+            logs.messages(prefix="dead jobs dismissed", level=logging.INFO), []
+        )
+
+    def test_dismiss_deletes_dead_jobs_for_two_viewers(self):
+        self.make_dead_scrobble_job()
+        self.make_dead_played_job()
+        self.assertEqual(self.job_statuses(), ["dead", "dead"])
+        with capture_logs() as logs:
+            status, body = self.dismiss()
+        self.assertEqual(status, 200)
+        self.assertEqual(body, {"dismissed": 2})
+        self.assertEqual(
+            logs.messages(prefix="dead jobs dismissed", level=logging.INFO),
+            ["dead jobs dismissed count=2"],
+        )
+        self.assertEqual(self.job_statuses(), [])
+        self.assertEqual(self.healthz()["deadJobs"], 0)
+        status, body = http("GET", f"{self.base}/viewers")
+        self.assertEqual(status, 200)
+        self.assertIsNone(body["recentDead"])
+        entries = {entry["viewer"]: entry for entry in body["viewers"]}
+        self.assertEqual(entries[""]["deadJobs"], 0)
+        self.assertEqual(entries["sam"]["deadJobs"], 0)
+
+    def test_startup_clears_dead_jobs(self):
+        now = int(time.time())
+        for viewer in ("", "sam"):
+            cursor = self.app.store._write(
+                "INSERT INTO jobs (viewer, payload, next_run_at, created_at) "
+                "VALUES (?, ?, ?, ?)",
+                (
+                    viewer,
+                    json.dumps(self.played_movie(event_id=f"seed|{viewer or 'owner'}")),
+                    now,
+                    now,
+                ),
+            )
+            self.app.store.kill_job(cursor.lastrowid, "boom")
+        self.assertEqual(self.healthz()["deadJobs"], 2)
+        with capture_logs() as logs:
+            fresh = self.make_app(
+                {
+                    "INSTALL_KEY": "testkey",
+                    "TRAKT_CLIENT_ID": "cid",
+                    "TRAKT_CLIENT_SECRET": "csecret",
+                    "TRAKT_API_BASE": self.fake.base,
+                    "DATA_DIR": self.tmp,
+                    "WORKER_POLL_SECONDS": "0.05",
+                }
+            )
+        try:
+            self.assertEqual(
+                logs.messages(
+                    prefix="dead jobs cleared on startup", level=logging.INFO
+                ),
+                ["dead jobs cleared on startup count=2"],
+            )
+            self.assertEqual(fresh.store.health_counts().dead_jobs, 0)
+        finally:
+            fresh.close()
+
+    def test_clean_startup_logs_nothing(self):
+        clean = tempfile.mkdtemp()
+        with capture_logs() as logs:
+            fresh = self.make_app(
+                {
+                    "INSTALL_KEY": "testkey",
+                    "TRAKT_CLIENT_ID": "cid",
+                    "TRAKT_CLIENT_SECRET": "csecret",
+                    "TRAKT_API_BASE": self.fake.base,
+                    "DATA_DIR": clean,
+                    "WORKER_POLL_SECONDS": "0.05",
+                }
+            )
+        try:
+            self.assertEqual(
+                logs.messages(
+                    prefix="dead jobs cleared on startup", level=logging.INFO
+                ),
+                [],
+            )
+        finally:
+            fresh.close()
 
     def test_dead_job_line_for_4xx_drop(self):
         self.connect_viewer("")

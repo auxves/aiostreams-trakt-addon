@@ -47,6 +47,9 @@ class App:
     def __init__(self, config: Config) -> None:
         self.config = config
         self.store = Store(config.data_dir)
+        cleared = self.store.dismiss_dead_jobs()
+        if cleared:
+            log.info("dead jobs cleared on startup count=%d", cleared)
         self.client = TraktClient(config, self.store)
         self.writes = TraktWrites(self.store, self.client)
         self.push = PushService(self.store, self.writes)
@@ -404,6 +407,12 @@ def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
                     self._send(502, {"error": error})
                 else:
                     self._send(200, result)
+                return
+            if rest == ["dead-jobs", "dismiss"]:
+                dismissed = app.store.dismiss_dead_jobs()
+                if dismissed:
+                    log.info("dead jobs dismissed count=%d", dismissed)
+                self._send(200, {"dismissed": dismissed})
                 return
             if (
                 len(rest) == 4

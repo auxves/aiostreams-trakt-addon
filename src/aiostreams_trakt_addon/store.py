@@ -544,6 +544,10 @@ class Store:
                     "dead job viewer=%s event=%s error=%s", viewer, event, error
                 )
 
+    def dismiss_dead_jobs(self) -> int:
+        cursor = self._write("DELETE FROM jobs WHERE status = 'dead'")
+        return cursor.rowcount
+
     def defer_job(self, job_id: int, attempts: int, next_run_at: int, error: str) -> None:
         self._write(
             "UPDATE jobs SET attempts = ?, next_run_at = ?, last_error = ? WHERE id = ?",
