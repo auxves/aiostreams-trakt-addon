@@ -828,6 +828,10 @@ class AuthLifecycleTests(TrackerTestCase):
 
     def test_status_polls_respect_the_interval(self):
         self.start_connect("sam")
+        self.app.store._write(
+            "UPDATE pending_devices SET interval_seconds = 3600 WHERE viewer = ?",
+            ("sam",),
+        )
         _status, body = http("GET", f"{self.base}/connect/status?viewer=sam")
         self.assertEqual(body["status"], "pending")
         _status, body = http("GET", f"{self.base}/connect/status?viewer=sam")
@@ -1457,6 +1461,100 @@ class EdgeCaseTests(TrackerTestCase):
         self.assertEqual(self.fake.history, [])
         self.assertEqual(self.fake.calls_to("POST", "/sync/history"), [])
         self.assertEqual(self.job_statuses(), ["done"])
+
+
+class DiscoveryTests(TrackerTestCase):
+    def discovered(self):
+        return self.app.store.discovered_viewers()
+
+    def test_push_with_unknown_viewer_records_it_and_still_404s(self):
+        status, _ = self.push(self.played_movie(), viewer="ghost", type_="movie",
+                              path_id="tt0111161")
+        self.assertEqual(status, 404)
+        rows = self.discovered()
+        self.assertEqual([row.viewer for row in rows], ["ghost"])
+        self.assertIsNone(self.app.store.get_viewer("ghost"))
+
+    def test_pull_and_connect_status_record_their_viewer(self):
+        status, _ = http("GET", f"{self.base}/watch_state/pull.json?viewer=ghostpull")
+        self.assertEqual(status, 404)
+        status, _ = http("GET", f"{self.base}/connect/status?viewer=ghoststatus")
+        self.assertEqual(status, 200)
+        self.assertEqual(
+            {row.viewer for row in self.discovered()}, {"ghostpull", "ghoststatus"}
+        )
+
+    def test_requests_without_a_viewer_param_record_nothing(self):
+        self.connect_viewer("")
+        status, _ = http("GET", f"{self.base}/watch_state/pull.json")
+        self.assertEqual(status, 200)
+        status, _ = self.push(self.played_movie(), type_="movie", path_id="tt0111161")
+        self.assertEqual(status, 204)
+        self.assertEqual(self.discovered(), [])
+        status, body = http("GET", f"{self.base}/viewers")
+        self.assertEqual(status, 200)
+        self.assertEqual(body, [])
+
+    def test_repeat_sighting_updates_last_seen_and_keeps_first_seen(self):
+        http("GET", f"{self.base}/watch_state/pull.json?viewer=regular")
+        conn = self.app.store._conn()
+        conn.execute(
+            "UPDATE discovered_viewers SET first_seen = 1000, last_seen = 1000 "
+            "WHERE viewer = 'regular'"
+        )
+        conn.commit()
+        http("GET", f"{self.base}/watch_state/pull.json?viewer=regular")
+        rows = self.discovered()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0].first_seen, 1000)
+        self.assertGreater(rows[0].last_seen, 1000)
+
+    def test_viewers_endpoint_orders_by_recency_and_joins_state(self):
+        http("GET", f"{self.base}/watch_state/pull.json?viewer=old")
+        http("GET", f"{self.base}/watch_state/pull.json?viewer=new")
+        self.connect_viewer("new")
+        conn = self.app.store._conn()
+        conn.execute(
+            "UPDATE discovered_viewers SET last_seen = 1000 WHERE viewer = 'old'"
+        )
+        conn.execute(
+            "UPDATE discovered_viewers SET last_seen = 2000 WHERE viewer = 'new'"
+        )
+        conn.commit()
+        status, body = http("GET", f"{self.base}/viewers")
+        self.assertEqual(status, 200)
+        self.assertEqual(
+            body,
+            [
+                {
+                    "viewer": "new",
+                    "connected": True,
+                    "username": "arno",
+                    "lastSeen": 2000,
+                },
+                {
+                    "viewer": "old",
+                    "connected": False,
+                    "username": None,
+                    "lastSeen": 1000,
+                },
+            ],
+        )
+
+    def test_viewers_endpoint_rejects_a_wrong_key(self):
+        status, _ = http("GET", f"http://127.0.0.1:{self.port}/wrongkey/viewers")
+        self.assertEqual(status, 404)
+
+    def test_configure_page_carries_the_discovery_wiring(self):
+        conn = HTTPConnection("127.0.0.1", self.port, timeout=10)
+        conn.request("GET", "/testkey/configure")
+        resp = conn.getresponse()
+        page = resp.read().decode("utf-8")
+        conn.close()
+        self.assertEqual(resp.status, 200)
+        self.assertIn('fetch("viewers")', page)
+        self.assertIn("Configuration owner", page)
+        self.assertIn("viewer-row", page)
 
 
 class PullTests(TrackerTestCase):

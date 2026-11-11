@@ -95,6 +95,17 @@ class App:
             return True
         return self.store.get_viewer(viewer) is not None
 
+    def viewers_list(self) -> list[JsonDict]:
+        return [
+            {
+                "viewer": row.viewer,
+                "connected": row.connected,
+                "username": row.username,
+                "lastSeen": row.last_seen,
+            }
+            for row in self.store.discovered_viewers()
+        ]
+
     def begin_connect(self, viewer: str) -> tuple[JsonDict | None, str | None]:
         if not self.config.trakt_configured:
             return None, "Trakt API credentials are not configured on this addon"
@@ -281,9 +292,15 @@ def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
                 self._send(200, app.configure_html, "text/html; charset=utf-8")
             elif rest == ["connect", "status"]:
                 viewer = (query.get("viewer") or [""])[0]
+                if viewer:
+                    app.store.record_discovered_viewer(viewer)
                 self._send(200, app.connect_status(viewer))
+            elif rest == ["viewers"]:
+                self._send(200, app.viewers_list())
             elif rest == ["watch_state", "pull.json"]:
                 viewer = (query.get("viewer") or [""])[0]
+                if viewer:
+                    app.store.record_discovered_viewer(viewer)
                 if not app.viewer_known(viewer):
                     self._not_found()
                     return
@@ -320,6 +337,8 @@ def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
                 and rest[3].endswith(".json")
             ):
                 viewer = (query.get("viewer") or [""])[0]
+                if viewer:
+                    app.store.record_discovered_viewer(viewer)
                 self._handle_push(viewer)
                 return
             self._not_found()

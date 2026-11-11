@@ -78,11 +78,13 @@ Good to know:
    https://your-host/<INSTALL_KEY>/configure
    ```
 
-   Enter the viewer id AIOStreams shows for the person connecting
-   (leave it blank for the configuration owner) and start the connect
-   flow. The page shows a code and a verification link; enter the code
-   on Trakt and approve. The page reports `connected` once sign-in
-   completes.
+   Pick the viewer from the list the page shows and start the connect
+   flow. The list holds the configuration owner plus every viewer id
+   AIOStreams has sent the addon so far; a viewer appears after
+   AIOStreams sends any event for them, and you can still type an id
+   by hand. The page shows a code and a verification link; enter the
+   code on Trakt and approve. The page reports `connected` once
+   sign-in completes.
 
 4. Repeat step 3 for every other viewer on the configuration. Each
    person connects their own Trakt account and keeps their own
