@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import Mapping
+from dataclasses import dataclass
 
 
 class ConfigError(ValueError):
@@ -30,18 +31,30 @@ def _parse_poll_seconds(raw: str) -> float:
     return seconds
 
 
+@dataclass(frozen=True)
 class Config:
     """Runtime configuration for the addon."""
 
-    def __init__(self, environ: Mapping[str, str] | None = None) -> None:
+    install_key: str = ""
+    trakt_client_id: str = ""
+    trakt_client_secret: str = ""
+    trakt_api_base: str = "https://api.trakt.tv"
+    data_dir: str = "./data"
+    port: int = 8787
+    worker_poll_seconds: float = 0.5
+
+    @classmethod
+    def from_env(cls, environ: Mapping[str, str] | None = None) -> Config:
         env: Mapping[str, str] = os.environ if environ is None else environ
-        self.install_key: str = env.get("INSTALL_KEY", "")
-        self.trakt_client_id: str = env.get("TRAKT_CLIENT_ID", "")
-        self.trakt_client_secret: str = env.get("TRAKT_CLIENT_SECRET", "")
-        self.trakt_api_base: str = env.get("TRAKT_API_BASE", "https://api.trakt.tv").rstrip("/")
-        self.data_dir: str = env.get("DATA_DIR", "./data")
-        self.port: int = _parse_port(env.get("PORT", "8787"))
-        self.worker_poll_seconds: float = _parse_poll_seconds(env.get("WORKER_POLL_SECONDS", "0.5"))
+        return cls(
+            install_key=env.get("INSTALL_KEY", ""),
+            trakt_client_id=env.get("TRAKT_CLIENT_ID", ""),
+            trakt_client_secret=env.get("TRAKT_CLIENT_SECRET", ""),
+            trakt_api_base=env.get("TRAKT_API_BASE", "https://api.trakt.tv").rstrip("/"),
+            data_dir=env.get("DATA_DIR", "./data"),
+            port=_parse_port(env.get("PORT", "8787")),
+            worker_poll_seconds=_parse_poll_seconds(env.get("WORKER_POLL_SECONDS", "0.5")),
+        )
 
     @property
     def trakt_configured(self) -> bool:

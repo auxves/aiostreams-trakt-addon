@@ -11,6 +11,7 @@ import httpx
 
 from . import __version__
 from .config import Config
+from .store import Store
 
 log = logging.getLogger("aiostreams_trakt_addon")
 
@@ -41,7 +42,7 @@ class NeedsReconnect(Exception):
 class TraktClient:
     """Thin wrapper around the Trakt HTTP API with refresh handling."""
 
-    def __init__(self, config: Config, store: Any) -> None:
+    def __init__(self, config: Config, store: Store) -> None:
         self._config = config
         self._store = store
         self._refresh_locks: dict[str, threading.Lock] = {}
@@ -135,22 +136,18 @@ class TraktClient:
     def refresh(self, viewer: str, force: bool = False) -> str:
         with self._refresh_lock(viewer):
             row = self._store.get_viewer(viewer)
-            if row is None or not row["refresh_token"]:
+            if row is None or not row.refresh_token:
                 self._store.mark_needs_reconnect(viewer)
                 raise NeedsReconnect(f"viewer {viewer!r} has no refresh token")
-            if not force and row["access_token"]:
-                try:
-                    expires_at = int(row["expires_at"])
-                except (TypeError, ValueError):
-                    expires_at = 0
-                if expires_at > int(time.time()) + REFRESH_SKEW_SECONDS:
-                    return str(row["access_token"])
+            fresh = row.expires_at > int(time.time()) + REFRESH_SKEW_SECONDS
+            if not force and row.access_token and fresh:
+                return row.access_token
             try:
                 _status, data, _headers = self._raw(
                     "POST",
                     "/oauth/token",
                     {
-                        "refresh_token": row["refresh_token"],
+                        "refresh_token": row.refresh_token,
                         "grant_type": "refresh_token",
                         **self._client_auth(),
                     },
@@ -191,14 +188,10 @@ class TraktClient:
         self, viewer: str, method: str, path: str, body: JsonDict | None = None
     ) -> tuple[Any, httpx.Headers]:
         row = self._store.get_viewer(viewer)
-        if row is None or not row["access_token"]:
+        if row is None or not row.access_token:
             raise NeedsReconnect(f"viewer {viewer!r} is not connected")
-        token: str = row["access_token"]
-        try:
-            expires_at = int(row["expires_at"])
-        except (TypeError, ValueError):
-            expires_at = 0
-        if expires_at <= int(time.time()) + REFRESH_SKEW_SECONDS:
+        token: str = row.access_token
+        if row.expires_at <= int(time.time()) + REFRESH_SKEW_SECONDS:
             token = self.refresh(viewer)
         try:
             _status, data, headers = self._raw(method, path, body, access_token=token)

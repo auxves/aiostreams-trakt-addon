@@ -40,7 +40,7 @@ class PullService:
 
     def pull_answer(self, viewer: str, since: str | None) -> JsonDict:
         row = self._store.get_viewer(viewer)
-        if row is None or not row["access_token"] or row["needs_reconnect"]:
+        if row is None or not row.access_token or row.needs_reconnect:
             return {"version": "trakt:none", "items": []}
         if not self._config.trakt_configured:
             return {"version": "trakt:none", "items": []}
@@ -49,14 +49,14 @@ class PullService:
         except (TraktError, NeedsReconnect) as err:
             log.warning("pull version failed for viewer %s: %s", viewer, err)
             cache = self._store.get_pull_cache(viewer)
-            fallback = cache["version"] if cache else "trakt:unknown"
+            fallback = cache.version if cache else "trakt:unknown"
             return {"version": fallback, "items": self._pull_items(viewer)}
         items = self._pull_items(viewer)
         if since is not None and since == version:
             return {"version": version, "items": items}
         cache = self._store.get_pull_cache(viewer)
-        if cache and cache["version"] == version:
-            blocks = cache["blocks"]
+        if cache and cache.version == version:
+            blocks = cache.blocks
         else:
             blocks = self._pull_blocks(viewer)
             if all(key in blocks for key in ("watched", "watchlist", "ratings")):
@@ -246,7 +246,7 @@ class PullService:
 
     def _pull_ratings(self, viewer: str) -> list[JsonDict] | None:
         row = self._store.get_viewer(viewer)
-        username = row["username"] if row else None
+        username = row.username if row else None
         if not username:
             try:
                 username, slug = self._client.identity(viewer)

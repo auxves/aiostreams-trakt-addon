@@ -9,7 +9,7 @@ from collections.abc import Sequence
 from . import mapping
 from .events import Event, Target
 from .mapping import JsonDict
-from .store import RowDict, Store, now_seconds
+from .store import LedgerRow, Store, now_seconds
 from .trakt import TraktClient
 
 log = logging.getLogger("aiostreams_trakt_addon")
@@ -89,23 +89,20 @@ class TraktWrites:
             return
         if event.scope == "movie":
             rows = self._store.ledger_rows(viewer, f"movie:{base}")
-            stamped = [r for r in rows if r["watched_at"] is not None]
-            if not stamped:
+            stamps = [(r.id, r.watched_at) for r in rows if r.watched_at is not None]
+            if not stamps:
                 return
             body: JsonDict = {
                 "movies": [
-                    {
-                        "ids": event.ids.trakt,
-                        "watched_at": mapping.unix_to_iso(int(r["watched_at"])),
-                    }
-                    for r in stamped
+                    {"ids": event.ids.trakt, "watched_at": mapping.unix_to_iso(ts)}
+                    for _row_id, ts in stamps
                 ]
             }
             self._client.call(viewer, "POST", "/sync/history/remove", body)
-            self._store.delete_ledger_rows([int(r["id"]) for r in stamped])
+            self._store.delete_ledger_rows([row_id for row_id, _ts in stamps])
             return
         keys = [f"episode:{base}:{t.season}:{t.episode}" for t in targets]
-        rows_by_key: dict[str, list[RowDict]] = {}
+        rows_by_key: dict[str, list[LedgerRow]] = {}
         for key in keys:
             rows = self._store.ledger_rows(viewer, key)
             if rows:
@@ -121,12 +118,10 @@ class TraktWrites:
             if season is None or episode is None:
                 continue
             for row in rows_by_key.get(key, []):
-                if row["watched_at"] is None:
+                if row.watched_at is None:
                     continue
-                seasons.setdefault(season, {}).setdefault(episode, []).append(
-                    int(row["watched_at"])
-                )
-                used_rows.append(int(row["id"]))
+                seasons.setdefault(season, {}).setdefault(episode, []).append(row.watched_at)
+                used_rows.append(row.id)
         if not used_rows:
             return
         season_entries: list[JsonDict] = []

@@ -7,7 +7,10 @@ import os
 import sqlite3
 import threading
 import time
+from dataclasses import dataclass
 from typing import Any
+
+from .mapping import JsonDict
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS viewers (
@@ -70,7 +73,128 @@ CREATE TABLE IF NOT EXISTS pull_cache (
 );
 """
 
-RowDict = dict[str, Any]
+def _int_or_zero(value: Any) -> int:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _opt_int(value: Any) -> int | None:
+    if value is None:
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+@dataclass(frozen=True)
+class Viewer:
+    viewer: str
+    username: str | None
+    slug: str | None
+    access_token: str | None
+    refresh_token: str | None
+    expires_at: int
+    needs_reconnect: bool
+    created_at: int
+
+    @classmethod
+    def from_row(cls, row: sqlite3.Row) -> Viewer:
+        return cls(
+            viewer=str(row["viewer"]),
+            username=row["username"],
+            slug=row["slug"],
+            access_token=row["access_token"],
+            refresh_token=row["refresh_token"],
+            expires_at=_int_or_zero(row["expires_at"]),
+            needs_reconnect=bool(row["needs_reconnect"]),
+            created_at=_int_or_zero(row["created_at"]),
+        )
+
+
+@dataclass(frozen=True)
+class PendingDevice:
+    viewer: str
+    device_code: str
+    user_code: str
+    verification_url: str
+    expires_at: int
+    interval_seconds: int
+    last_poll_at: int
+
+    @classmethod
+    def from_row(cls, row: sqlite3.Row) -> PendingDevice:
+        return cls(
+            viewer=str(row["viewer"]),
+            device_code=str(row["device_code"]),
+            user_code=str(row["user_code"]),
+            verification_url=str(row["verification_url"]),
+            expires_at=_int_or_zero(row["expires_at"]),
+            interval_seconds=_int_or_zero(row["interval_seconds"]),
+            last_poll_at=_int_or_zero(row["last_poll_at"]),
+        )
+
+
+@dataclass(frozen=True)
+class Job:
+    id: int
+    viewer: str
+    event_id: str | None
+    payload: str
+    attempts: int
+    next_run_at: int
+    status: str
+    last_error: str | None
+    created_at: int
+
+    @classmethod
+    def from_row(cls, row: sqlite3.Row) -> Job:
+        return cls(
+            id=_int_or_zero(row["id"]),
+            viewer=str(row["viewer"]),
+            event_id=row["event_id"],
+            payload=str(row["payload"]),
+            attempts=_int_or_zero(row["attempts"]),
+            next_run_at=_int_or_zero(row["next_run_at"]),
+            status=str(row["status"]),
+            last_error=row["last_error"],
+            created_at=_int_or_zero(row["created_at"]),
+        )
+
+
+@dataclass(frozen=True)
+class LedgerRow:
+    id: int
+    viewer: str
+    item_key: str
+    path_id: str
+    kind: str
+    season: int | None
+    episode: int | None
+    watched_at: int | None
+    created_at: int
+
+    @classmethod
+    def from_row(cls, row: sqlite3.Row) -> LedgerRow:
+        return cls(
+            id=_int_or_zero(row["id"]),
+            viewer=str(row["viewer"]),
+            item_key=str(row["item_key"]),
+            path_id=str(row["path_id"]),
+            kind=str(row["kind"]),
+            season=_opt_int(row["season"]),
+            episode=_opt_int(row["episode"]),
+            watched_at=_opt_int(row["watched_at"]),
+            created_at=_int_or_zero(row["created_at"]),
+        )
+
+
+@dataclass(frozen=True)
+class PullCache:
+    version: str
+    blocks: JsonDict
 
 
 def now_seconds() -> int:
@@ -124,13 +248,13 @@ class Store:
             (viewer, now_seconds()),
         )
 
-    def get_viewer(self, viewer: str) -> RowDict | None:
+    def get_viewer(self, viewer: str) -> Viewer | None:
         row = self._conn().execute("SELECT * FROM viewers WHERE viewer = ?", (viewer,)).fetchone()
-        return dict(row) if row is not None else None
+        return Viewer.from_row(row) if row is not None else None
 
     def viewer_connected(self, viewer: str) -> bool:
         row = self.get_viewer(viewer)
-        return bool(row and row["access_token"] and not row["needs_reconnect"])
+        return bool(row and row.access_token and not row.needs_reconnect)
 
     def connected_viewer_count(self) -> int:
         row = (
@@ -177,13 +301,13 @@ class Store:
             (viewer, device_code, user_code, verification_url, expires_at, interval_seconds),
         )
 
-    def get_pending_device(self, viewer: str) -> RowDict | None:
+    def get_pending_device(self, viewer: str) -> PendingDevice | None:
         row = (
             self._conn()
             .execute("SELECT * FROM pending_devices WHERE viewer = ?", (viewer,))
             .fetchone()
         )
-        return dict(row) if row is not None else None
+        return PendingDevice.from_row(row) if row is not None else None
 
     def touch_pending_poll(self, viewer: str) -> None:
         self._write(
@@ -194,7 +318,7 @@ class Store:
     def clear_pending_device(self, viewer: str) -> None:
         self._write("DELETE FROM pending_devices WHERE viewer = ?", (viewer,))
 
-    def record_event(self, viewer: str, event_id: str, payload: RowDict) -> bool:
+    def record_event(self, viewer: str, event_id: str, payload: JsonDict) -> bool:
         try:
             encoded = json.dumps(payload)
         except (TypeError, ValueError):
@@ -217,7 +341,7 @@ class Store:
             self._notify()
             return True
 
-    def enqueue_event(self, viewer: str, event_id: str, payload: RowDict) -> None:
+    def enqueue_event(self, viewer: str, event_id: str, payload: JsonDict) -> None:
         self._write(
             "INSERT INTO jobs (viewer, event_id, payload, next_run_at, created_at) "
             "VALUES (?, ?, ?, ?, ?)",
@@ -225,7 +349,7 @@ class Store:
         )
         self._notify()
 
-    def due_jobs(self, limit: int = 20) -> list[RowDict]:
+    def due_jobs(self, limit: int = 20) -> list[Job]:
         query = """
             SELECT * FROM jobs
             WHERE status = 'pending'
@@ -239,7 +363,7 @@ class Store:
             )
             .fetchall()
         )
-        return [dict(r) for r in rows]
+        return [Job.from_row(r) for r in rows]
 
     def complete_job(self, job_id: int) -> None:
         self._write("UPDATE jobs SET status = 'done', last_error = NULL WHERE id = ?", (job_id,))
@@ -272,7 +396,7 @@ class Store:
             (viewer, item_key, path_id, kind, season, episode, watched_at, now_seconds()),
         )
 
-    def ledger_rows(self, viewer: str, item_key: str) -> list[RowDict]:
+    def ledger_rows(self, viewer: str, item_key: str) -> list[LedgerRow]:
         rows = (
             self._conn()
             .execute(
@@ -281,7 +405,7 @@ class Store:
             )
             .fetchall()
         )
-        return [dict(r) for r in rows]
+        return [LedgerRow.from_row(r) for r in rows]
 
     def delete_ledger_rows(self, row_ids: list[int]) -> None:
         ids = [int(r) for r in row_ids]
@@ -293,7 +417,7 @@ class Store:
             conn.execute(f"DELETE FROM ledger WHERE id IN ({marks})", ids)
             conn.commit()
 
-    def get_pull_cache(self, viewer: str) -> RowDict | None:
+    def get_pull_cache(self, viewer: str) -> PullCache | None:
         row = (
             self._conn().execute("SELECT * FROM pull_cache WHERE viewer = ?", (viewer,)).fetchone()
         )
@@ -303,9 +427,9 @@ class Store:
             blocks = json.loads(row["blocks"])
         except (TypeError, json.JSONDecodeError):
             return None
-        return {"version": row["version"], "blocks": blocks}
+        return PullCache(version=str(row["version"]), blocks=blocks)
 
-    def save_pull_cache(self, viewer: str, version: str, blocks: RowDict) -> None:
+    def save_pull_cache(self, viewer: str, version: str, blocks: JsonDict) -> None:
         self._write(
             "INSERT OR REPLACE INTO pull_cache (viewer, version, blocks, updated_at) "
             "VALUES (?, ?, ?, ?)",

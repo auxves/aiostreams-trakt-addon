@@ -10,7 +10,7 @@ def main(argv: list[str] | None = None) -> int:
     if "--version" in args or "-V" in args:
         print(__version__)
         return 0
-    run(Config())
+    run(Config.from_env())
     return 0
 
 

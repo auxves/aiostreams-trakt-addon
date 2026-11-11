@@ -70,7 +70,7 @@ class RefreshTests(TrackerTestCase):
         with self.assertRaises(TraktError):
             self.app.client.refresh("")
         row = self.app.store.get_viewer("")
-        self.assertEqual(row["needs_reconnect"], 0)
+        assert not row.needs_reconnect
 
     def test_refresh_invalid_grant_requires_reconnect(self):
         self.connect_viewer("")
@@ -79,7 +79,7 @@ class RefreshTests(TrackerTestCase):
         with self.assertRaises(NeedsReconnect):
             self.app.client.refresh("")
         row = self.app.store.get_viewer("")
-        self.assertEqual(row["needs_reconnect"], 1)
+        assert row.needs_reconnect
 
 
 class TimestampMatchingTests(TrackerTestCase):
@@ -97,9 +97,9 @@ class TimestampMatchingTests(TrackerTestCase):
         self.process()
         rows = self.app.store.ledger_rows("", "movie:tt0111161")
         self.assertEqual(len(rows), 1)
-        self.assertIsNotNone(rows[0]["watched_at"])
-        self.assertGreaterEqual(rows[0]["watched_at"], before)
-        self.assertLessEqual(rows[0]["watched_at"], int(time.time()))
+        self.assertIsNotNone(rows[0].watched_at)
+        self.assertGreaterEqual(rows[0].watched_at, before)
+        self.assertLessEqual(rows[0].watched_at, int(time.time()))
         self.assertEqual(len(self.fake.history), 1)
         unplayed = dict(played)
         unplayed["id"] = "m|tt0111161|unplayed|1757449999000"
@@ -192,20 +192,20 @@ class PushValidationTests(TrackerTestCase):
 class ConfigValidationTests(unittest.TestCase):
     def test_bad_port_raises(self):
         with self.assertRaises(ConfigError):
-            Config({"PORT": "abc"})
+            Config.from_env({"PORT": "abc"})
         with self.assertRaises(ConfigError):
-            Config({"PORT": "99999"})
+            Config.from_env({"PORT": "99999"})
 
     def test_negative_poll_raises(self):
         with self.assertRaises(ConfigError):
-            Config({"WORKER_POLL_SECONDS": "-1"})
+            Config.from_env({"WORKER_POLL_SECONDS": "-1"})
 
     def test_defaults(self):
-        cfg = Config({})
+        cfg = Config.from_env({})
         self.assertEqual(cfg.port, 8787)
         self.assertEqual(cfg.worker_poll_seconds, 0.5)
         self.assertFalse(cfg.trakt_configured)
-        self.assertTrue(Config({"TRAKT_CLIENT_ID": "x"}).trakt_configured)
+        self.assertTrue(Config.from_env({"TRAKT_CLIENT_ID": "x"}).trakt_configured)
 
 
 class DeviceIntervalTests(TrackerTestCase):
@@ -214,7 +214,7 @@ class DeviceIntervalTests(TrackerTestCase):
         status, _body = http("POST", f"{self.base}/connect/start", {"viewer": "sam"})
         self.assertEqual(status, 200)
         pending = self.app.store.get_pending_device("sam")
-        self.assertGreaterEqual(pending["interval_seconds"], 1)
+        self.assertGreaterEqual(pending.interval_seconds, 1)
 
 
 if __name__ == "__main__":

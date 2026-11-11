@@ -100,11 +100,11 @@ class App:
             return None, "Trakt API credentials are not configured on this addon"
         self.store.ensure_viewer(viewer)
         pending = self.store.get_pending_device(viewer)
-        if pending and int(pending["expires_at"]) > now_seconds():
+        if pending and pending.expires_at > now_seconds():
             return {
-                "user_code": pending["user_code"],
-                "verification_url": pending["verification_url"],
-                "expires_in": int(pending["expires_at"]) - now_seconds(),
+                "user_code": pending.user_code,
+                "verification_url": pending.verification_url,
+                "expires_in": pending.expires_at - now_seconds(),
             }, None
         try:
             data = self.client.device_code()
@@ -134,20 +134,20 @@ class App:
 
     def connect_status(self, viewer: str) -> JsonDict:
         row = self.store.get_viewer(viewer)
-        if row and row["access_token"] and not row["needs_reconnect"]:
-            return {"status": "connected", "username": row["username"]}
+        if row and row.access_token and not row.needs_reconnect:
+            return {"status": "connected", "username": row.username}
         pending = self.store.get_pending_device(viewer)
         if pending is None:
             return {"status": "expired"}
-        if int(pending["expires_at"]) <= now_seconds():
+        if pending.expires_at <= now_seconds():
             self.store.clear_pending_device(viewer)
             return {"status": "expired"}
-        interval = max(int(pending["interval_seconds"]), MIN_DEVICE_POLL_INTERVAL)
-        if int(pending["last_poll_at"]) + interval > now_seconds():
+        interval = max(pending.interval_seconds, MIN_DEVICE_POLL_INTERVAL)
+        if pending.last_poll_at + interval > now_seconds():
             return {"status": "pending"}
         self.store.touch_pending_poll(viewer)
         try:
-            _status, data, _headers = self.client.device_token(str(pending["device_code"]))
+            _status, data, _headers = self.client.device_token(pending.device_code)
         except TraktError as err:
             if err.status in (400, 429):
                 return {"status": "pending"}
@@ -166,9 +166,10 @@ class App:
             self.store.save_identity(viewer, username, slug)
         except Exception:
             log.exception("could not read Trakt identity for viewer %s", viewer)
+        row = self.store.get_viewer(viewer)
         return {
             "status": "connected",
-            "username": (self.store.get_viewer(viewer) or {}).get("username"),
+            "username": row.username if row else None,
         }
 
 

@@ -70,7 +70,7 @@ class TrackerTestCase(unittest.TestCase):
         )
 
     def make_app(self, env):
-        return App(Config(env))
+        return App(Config.from_env(env))
 
     @property
     def base(self):
@@ -243,7 +243,7 @@ class PushTests(TrackerTestCase):
         self.assertEqual(self.fake.history[0]["watched_at"], AT)
         rows = self.app.store.ledger_rows("", "episode:tt0903747:3:7")
         self.assertEqual(len(rows), 1)
-        self.assertEqual(rows[0]["watched_at"], AT)
+        assert rows[0].watched_at == AT
 
     def test_bulk_played_enumerates_videos_in_one_call(self):
         self.connect_viewer("")
@@ -544,8 +544,8 @@ class PushTests(TrackerTestCase):
         self.assertEqual(refreshes[0]["body"]["refresh_token"], "rt1")
         self.assertEqual(refreshes[0]["body"]["client_secret"], "csecret")
         row = self.app.store.get_viewer("")
-        self.assertEqual(row["access_token"], "at2")
-        self.assertEqual(row["refresh_token"], "rt2")
+        assert row.access_token == "at2"
+        assert row.refresh_token == "rt2"
         history = self.fake.calls_to("POST", "/sync/history")
         self.assertEqual(history[0]["auth"], "Bearer at2")
 
@@ -638,8 +638,8 @@ class ConnectTests(TrackerTestCase):
         self.assertEqual(body["status"], "connected")
         self.assertEqual(body["username"], "arno")
         row = self.app.store.get_viewer("sam")
-        self.assertEqual(row["slug"], "arno")
-        self.assertEqual(row["access_token"], "at1")
+        assert row.slug == "arno"
+        assert row.access_token == "at1"
         settings = self.fake.calls_to("GET", "/users/settings")
         self.assertEqual(len(settings), 1)
 
@@ -676,7 +676,7 @@ class ConnectTests(TrackerTestCase):
             refreshes = self.fake.calls_to("POST", "/oauth/token")
             self.assertEqual(len(refreshes), 1)
             self.assertNotIn("client_secret", refreshes[0]["body"])
-            self.assertEqual(app.store.get_viewer("sam")["refresh_token"], "rt2")
+            assert app.store.get_viewer("sam").refresh_token == "rt2"
         finally:
             server.shutdown()
             server.server_close()
@@ -736,7 +736,7 @@ class SecurityTests(TrackerTestCase):
 
 class OpsTests(TrackerTestCase):
     def config_for(self, data_dir, key="testkey"):
-        return Config(
+        return Config.from_env(
             {
                 "INSTALL_KEY": key,
                 "TRAKT_CLIENT_ID": "cid",
@@ -788,7 +788,7 @@ class OpsTests(TrackerTestCase):
             self.assertEqual(status, 200)
             self.assertEqual(body["watched"]["movies"], ["tt0111161"])
             row = app2.store.get_viewer("")
-            self.assertEqual(row["access_token"], "at1")
+            assert row.access_token == "at1"
         finally:
             server.shutdown()
             server.server_close()
@@ -857,13 +857,13 @@ class AuthLifecycleTests(TrackerTestCase):
             self.app.client.call("rot", "GET", "/sync/playback")
             row = self.app.store.get_viewer("rot")
             self.app.store.save_tokens(
-                "rot", row["access_token"], row["refresh_token"], int(time.time()) - 10
+                "rot", row.access_token, row.refresh_token, int(time.time()) - 10
             )
         used = [
             c["body"]["refresh_token"] for c in self.fake.calls_to("POST", "/oauth/token")
         ]
         self.assertEqual(used, ["rt1", "rt2", "rt3"])
-        self.assertEqual(self.app.store.get_viewer("rot")["refresh_token"], "rt4")
+        assert self.app.store.get_viewer("rot").refresh_token == "rt4"
 
     def test_expiry_mid_burst_refreshes_once(self):
         self.connect_viewer("", expires=int(time.time()) + 30)
@@ -880,7 +880,7 @@ class AuthLifecycleTests(TrackerTestCase):
         self.process()
         rows = self.app.store._conn().execute("SELECT * FROM jobs").fetchall()
         self.assertEqual(rows[0]["status"], "pending")
-        self.assertEqual(self.app.store.get_viewer("")["needs_reconnect"], 1)
+        assert self.app.store.get_viewer("").needs_reconnect
         status, _ = self.push(
             self.played_movie(event_id="after|revoke"), type_="movie", path_id="tt0111161"
         )
@@ -1085,7 +1085,7 @@ class FailureTests(TrackerTestCase):
         with self.assertRaises(Exception) as caught:
             self.app.client.call("", "GET", "/sync/playback")
         self.assertEqual(getattr(caught.exception, "status", None), 500)
-        self.assertEqual(self.app.store.get_viewer("")["needs_reconnect"], 0)
+        assert not self.app.store.get_viewer("").needs_reconnect
         data = self.app.client.call("", "GET", "/sync/playback")
         self.assertIsInstance(data, list)
 
@@ -1135,7 +1135,7 @@ class ConcurrencyTests(TrackerTestCase):
         self.fake.refresh_delay = 0.3
         self.run_threads(8, lambda _i: self.app.client.call("cc", "GET", "/sync/playback"))
         self.assertEqual(len(self.fake.calls_to("POST", "/oauth/token")), 1)
-        self.assertEqual(self.app.store.get_viewer("cc")["refresh_token"], "rt2")
+        assert self.app.store.get_viewer("cc").refresh_token == "rt2"
 
     def test_parallel_pushes_from_multiple_viewers(self):
         viewers = [f"v{i}" for i in range(4)]
