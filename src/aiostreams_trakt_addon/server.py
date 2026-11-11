@@ -88,6 +88,11 @@ class App:
         self.stop_worker()
         self.store.close()
 
+    def viewer_known(self, viewer: str) -> bool:
+        if viewer == "":
+            return True
+        return self.store.get_viewer(viewer) is not None
+
     def begin_connect(self, viewer: str) -> tuple[JsonDict | None, str | None]:
         if not self.config.trakt_configured:
             return None, "Trakt API credentials are not configured on this addon"
@@ -256,6 +261,9 @@ def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
                 self._send(200, app.connect_status(viewer))
             elif rest == ["watch_state", "pull.json"]:
                 viewer = (query.get("viewer") or [""])[0]
+                if not app.viewer_known(viewer):
+                    self._not_found()
+                    return
                 since_values = query.get("since") or []
                 since = since_values[0] if since_values else None
                 self._send(200, app.pull.pull_answer(viewer, since))
@@ -298,6 +306,9 @@ def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
                 event = self._read_json()
             except ValueError:
                 self._send(400, {"error": "invalid json"})
+                return
+            if not app.viewer_known(viewer):
+                self._not_found()
                 return
             if not config.trakt_configured or not app.store.viewer_connected(viewer):
                 self._send(401, {"error": "viewer is not connected to Trakt"})

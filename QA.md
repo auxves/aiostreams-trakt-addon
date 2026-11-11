@@ -19,7 +19,10 @@ points. Each AIOStreams viewer connects their own Trakt account.
   tokens against your viewer, and reads your identity from Trakt
   (`/users/settings`), so it knows your username for ratings reads.
 - Until a viewer is connected, pushes for that viewer answer 401 and nothing
-  is written to Trakt.
+  is written to Trakt; AIOStreams holds those events and delivers them after
+  the connect. A named viewer the addon has never seen (no connect was ever
+  started for them) gets a 404 on push and pull instead, as the protocol
+  prescribes, so one mistyped viewer cannot flag the whole addon.
 
 ### Push events
 

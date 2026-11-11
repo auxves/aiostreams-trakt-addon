@@ -69,6 +69,7 @@ class PullService:
             item = self._playback_item(entry)
             if item is not None:
                 items.append(item)
+        items.sort(key=lambda item: item["at"] or 0, reverse=True)
         return items
 
     def _playback_item(self, entry: JsonDict) -> JsonDict | None:
@@ -92,6 +93,8 @@ class PullService:
             episode = entry.get("episode")
             season = episode.get("season") if isinstance(episode, dict) else None
             number = episode.get("number") if isinstance(episode, dict) else None
+            if not isinstance(season, int) or not isinstance(number, int):
+                return None
             return {
                 "type": "series",
                 "metaId": base,

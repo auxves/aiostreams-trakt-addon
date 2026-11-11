@@ -176,8 +176,19 @@ class PushTests(TrackerTestCase):
         }
 
     def test_push_without_connection_returns_401(self):
-        status, _ = self.push(self.stop_event(), viewer="ghost")
+        status, _ = self.push(self.stop_event())
         self.assertEqual(status, 401)
+        self.assertEqual(self.job_statuses(), [])
+
+    def test_push_known_named_viewer_without_connection_returns_401(self):
+        self.app.store.ensure_viewer("sam")
+        status, _ = self.push(self.stop_event(), viewer="sam")
+        self.assertEqual(status, 401)
+        self.assertEqual(self.job_statuses(), [])
+
+    def test_push_unknown_named_viewer_returns_404(self):
+        status, _ = self.push(self.stop_event(), viewer="ghost")
+        self.assertEqual(status, 404)
         self.assertEqual(self.job_statuses(), [])
 
     def test_push_unconfigured_trakt_returns_401(self):
@@ -782,9 +793,69 @@ class PullTests(TrackerTestCase):
         self.assertIn("watched", body)
 
     def test_pull_without_connection_is_empty_and_safe(self):
-        status, body = http("GET", f"{self.base}/watch_state/pull.json?viewer=ghost")
+        status, body = http("GET", f"{self.base}/watch_state/pull.json")
         self.assertEqual(status, 200)
         self.assertEqual(body, {"version": "trakt:none", "items": []})
+
+    def test_pull_unknown_named_viewer_returns_404(self):
+        status, _ = http("GET", f"{self.base}/watch_state/pull.json?viewer=ghost")
+        self.assertEqual(status, 404)
+
+    def test_pull_items_newest_first(self):
+        self.connect_viewer("")
+        self.fake.playback = [
+            {
+                "type": "movie",
+                "progress": 10.0,
+                "paused_at": unix_to_iso(AT - 5000),
+                "id": 1,
+                "movie": {"ids": dict(MOVIE_IDS)},
+            },
+            {
+                "type": "episode",
+                "progress": 42.5,
+                "paused_at": unix_to_iso(AT),
+                "id": 2,
+                "show": {"ids": dict(SHOW_IDS)},
+                "episode": {"season": 3, "number": 11},
+            },
+            {
+                "type": "movie",
+                "progress": 55.0,
+                "paused_at": unix_to_iso(AT - 100),
+                "id": 3,
+                "movie": {"ids": {"imdb": "tt0000001"}},
+            },
+        ]
+        status, body = http("GET", f"{self.base}/watch_state/pull.json")
+        self.assertEqual(status, 200)
+        self.assertEqual(
+            [item["videoId"] for item in body["items"]],
+            ["tt0903747:3:11", "tt0000001", "tt0111161"],
+        )
+
+    def test_pull_playback_episode_without_numbers_is_skipped(self):
+        self.connect_viewer("")
+        self.fake.playback = [
+            {
+                "type": "episode",
+                "progress": 42.5,
+                "paused_at": unix_to_iso(AT),
+                "id": 1,
+                "show": {"ids": dict(SHOW_IDS)},
+                "episode": {"title": "unnumbered"},
+            },
+            {
+                "type": "movie",
+                "progress": 10.0,
+                "paused_at": unix_to_iso(AT - 5),
+                "id": 2,
+                "movie": {"ids": dict(MOVIE_IDS)},
+            },
+        ]
+        status, body = http("GET", f"{self.base}/watch_state/pull.json")
+        self.assertEqual(status, 200)
+        self.assertEqual([item["videoId"] for item in body["items"]], ["tt0111161"])
 
     def test_drop_changes_version_and_appears_in_pull(self):
         self.connect_viewer("")
