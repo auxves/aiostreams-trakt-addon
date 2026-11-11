@@ -226,9 +226,9 @@ class PushTests(TrackerTestCase):
         self.assertEqual(status, 401)
         self.assertEqual(self.job_statuses(), [])
 
-    def test_push_unknown_named_viewer_returns_404(self):
+    def test_push_unknown_named_viewer_returns_204(self):
         status, _ = self.push(self.stop_event(), viewer="ghost")
-        self.assertEqual(status, 404)
+        self.assertEqual(status, 204)
         self.assertEqual(self.job_statuses(), [])
 
     def test_push_unconfigured_trakt_returns_401(self):
@@ -967,8 +967,9 @@ class AuthLifecycleTests(TrackerTestCase):
 
     def test_repeated_viewer_parameter_first_value_wins(self):
         self.connect_viewer("amy")
-        status, _ = http("GET", f"{self.base}/watch_state/pull.json?viewer=ghost&viewer=amy")
-        self.assertEqual(status, 404)
+        status, body = http("GET", f"{self.base}/watch_state/pull.json?viewer=ghost&viewer=amy")
+        self.assertEqual(status, 200)
+        self.assertEqual(body, {"version": "trakt:none", "items": []})
         status, _ = http("GET", f"{self.base}/watch_state/pull.json?viewer=amy&viewer=ghost")
         self.assertEqual(status, 200)
 
@@ -1503,17 +1504,17 @@ class DiscoveryTests(TrackerTestCase):
     def discovered(self):
         return self.app.store.discovered_viewers()
 
-    def test_push_with_unknown_viewer_records_it_and_still_404s(self):
+    def test_push_with_unknown_viewer_records_it_and_accepts_it(self):
         status, _ = self.push(self.played_movie(), viewer="ghost", type_="movie",
                               path_id="tt0111161")
-        self.assertEqual(status, 404)
+        self.assertEqual(status, 204)
         rows = self.discovered()
         self.assertEqual([row.viewer for row in rows], ["ghost"])
         self.assertIsNone(self.app.store.get_viewer("ghost"))
 
     def test_pull_and_connect_status_record_their_viewer(self):
         status, _ = http("GET", f"{self.base}/watch_state/pull.json?viewer=ghostpull")
-        self.assertEqual(status, 404)
+        self.assertEqual(status, 200)
         status, _ = http("GET", f"{self.base}/connect/status?viewer=ghoststatus")
         self.assertEqual(status, 200)
         self.assertEqual(
@@ -1753,9 +1754,20 @@ class PullTests(TrackerTestCase):
         self.assertEqual(status, 200)
         self.assertEqual(body, {"version": "trakt:none", "items": []})
 
-    def test_pull_unknown_named_viewer_returns_404(self):
-        status, _ = http("GET", f"{self.base}/watch_state/pull.json?viewer=ghost")
-        self.assertEqual(status, 404)
+    def test_pull_unknown_named_viewer_returns_empty_answer(self):
+        # A 404 here used to be the protocol-conformant answer. Live
+        # AIOStreams treats any non-2xx pull as a failure, logs it, and
+        # disables the sink after 20 consecutive failures, so an unknown
+        # viewer gets the same empty answer as an unconnected one.
+        status, body = http("GET", f"{self.base}/watch_state/pull.json?viewer=ghost")
+        self.assertEqual(status, 200)
+        self.assertEqual(body, {"version": "trakt:none", "items": []})
+
+    def test_pull_known_but_unconnected_viewer_returns_empty_answer(self):
+        self.app.store.ensure_viewer("sam")
+        status, body = http("GET", f"{self.base}/watch_state/pull.json?viewer=sam")
+        self.assertEqual(status, 200)
+        self.assertEqual(body, {"version": "trakt:none", "items": []})
 
     def test_pull_items_newest_first(self):
         self.connect_viewer("")
