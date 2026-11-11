@@ -1341,18 +1341,27 @@ class EdgeCaseTests(TrackerTestCase):
         self.assertEqual(len(self.fake.scrobbles), 1)
         self.assertEqual(self.fake.scrobbles[0]["body"]["progress"], 100.0)
 
-    def test_scrobble_zero_position_sends_zero_progress(self):
-        event = self.base_event(
-            id="s|zero",
-            event="pause",
-            scope="movie",
-            positionMs=0,
-            durationMs=2820000,
-        )
-        self.push(event, type_="movie", path_id="tt0111161")
+    def test_scrobble_progress_clamps_at_one(self):
+        cases = [
+            ("zero", {"positionMs": 0, "durationMs": 2820000}, 1),
+            ("tiny", {"positionMs": 5000, "durationMs": 3600000}, 1),
+            ("half", {"positionMs": 1410000, "durationMs": 2820000}, 50.0),
+        ]
+        for label, fields, _expected in cases:
+            with self.subTest(label=label):
+                event = self.base_event(
+                    id=f"s|one-{label}",
+                    event="start",
+                    scope="movie",
+                    **fields,
+                )
+                self.push(event, type_="movie", path_id="tt0111161")
         self.process()
-        self.assertEqual(len(self.fake.scrobbles), 1)
-        self.assertEqual(self.fake.scrobbles[0]["body"]["progress"], 0.0)
+        self.assertEqual(len(self.fake.scrobbles), 3)
+        for scrobble, (_label, _fields, expected) in zip(
+            self.fake.scrobbles, cases, strict=True
+        ):
+            self.assertEqual(scrobble["body"]["progress"], expected)
 
     def test_scrobble_negative_position_and_bad_duration_are_skipped(self):
         cases = [

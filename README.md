@@ -173,7 +173,9 @@ checkpoint is complete.
   syncing.
 - Scrobbling is live by nature: a scrobble that misses its moment is
   dropped rather than delivered late. History, watchlist, and rating
-  changes always deliver, retrying until they land.
+  changes always deliver, retrying until they land. Scrobble progress
+  is clamped to at least 1, because Trakt rejects anything lower as
+  `progress_too_low`.
 
 ## Development
 

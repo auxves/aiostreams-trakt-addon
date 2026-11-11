@@ -26,7 +26,7 @@ class TraktWrites:
         if not duration or duration <= 0 or position is None or position < 0:
             log.info("skipping scrobble/%s for viewer %s: progress unknown", action, viewer)
             return
-        progress = round(min(position, duration) / duration * 100, 2)
+        progress = round(max(1, min(position, duration) / duration * 100), 2)
         ids = event.ids.trakt
         if event.scope == "movie":
             body: JsonDict = {"movie": {"ids": ids}, "progress": progress}
