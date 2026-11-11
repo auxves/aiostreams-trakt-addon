@@ -681,6 +681,175 @@ class ConnectTests(TrackerTestCase):
             server.server_close()
 
 
+class FailureTests(TrackerTestCase):
+    def setUp(self):
+        super().setUp()
+        self.connect_viewer("")
+
+    def fast_forward(self):
+        self.app.store._write("UPDATE jobs SET next_run_at = 0 WHERE status = 'pending'")
+
+    def job_rows(self):
+        return self.app.store._conn().execute("SELECT * FROM jobs ORDER BY id").fetchall()
+
+    def push_played_movie(self, event_id="f|1", at=AT):
+        status, _ = self.push(
+            self.played_movie(event_id=event_id, at=at), type_="movie", path_id="tt0111161"
+        )
+        self.assertEqual(status, 204)
+
+    def test_history_500_retries_with_backoff_then_succeeds(self):
+        self.fake.fail_modes["/sync/history"] = [("status", 500, None)]
+        self.push_played_movie()
+        before = int(time.time())
+        self.process()
+        row = self.job_rows()[0]
+        self.assertEqual(row["status"], "pending")
+        self.assertEqual(row["attempts"], 1)
+        self.assertTrue(25 <= row["next_run_at"] - before <= 35)
+        self.fast_forward()
+        self.process()
+        self.assertEqual(self.job_statuses(), ["done"])
+        self.assertEqual(len(self.fake.history), 1)
+
+    def test_429_retry_after_is_honored(self):
+        self.fake.fail_modes["/sync/history"] = [("status", 429, {"Retry-After": "120"})]
+        self.push_played_movie()
+        before = int(time.time())
+        self.process()
+        row = self.job_rows()[0]
+        self.assertEqual(row["status"], "pending")
+        self.assertEqual(row["attempts"], 1)
+        self.assertTrue(115 <= row["next_run_at"] - before <= 125)
+        self.fast_forward()
+        self.process()
+        self.assertEqual(self.job_statuses(), ["done"])
+
+    def test_429_without_retry_after_uses_backoff(self):
+        self.fake.fail_modes["/sync/history"] = [("status", 429, None)]
+        self.push_played_movie()
+        before = int(time.time())
+        self.process()
+        row = self.job_rows()[0]
+        self.assertEqual(row["status"], "pending")
+        self.assertTrue(25 <= row["next_run_at"] - before <= 35)
+
+    def test_400_never_retries(self):
+        self.fake.fail_modes["/sync/history"] = [("status", 400, None)]
+        self.push_played_movie()
+        self.process()
+        row = self.job_rows()[0]
+        self.assertEqual(row["status"], "dead")
+        self.assertEqual(row["attempts"], 0)
+        self.assertEqual(self.fake.history, [])
+
+    def test_scrobble_500_drops_the_job(self):
+        self.fake.fail_modes["/scrobble/start"] = [("status", 500, None)]
+        event = {
+            "id": "f|scrobble",
+            "event": "start",
+            "scope": "movie",
+            "at": AT,
+            "metaId": "tt0111161",
+            "ids": dict(MOVIE_IDS),
+            "positionMs": 1000,
+            "durationMs": 2000,
+        }
+        self.push(event, type_="movie", path_id="tt0111161")
+        self.process()
+        self.assertEqual(self.job_statuses(), ["dead"])
+        self.assertEqual(self.fake.scrobbles, [])
+
+    def test_garbage_response_body_retries(self):
+        self.fake.fail_modes["/sync/history"] = [("garbage",)]
+        self.push_played_movie()
+        self.process()
+        self.assertEqual(self.job_statuses(), ["pending"])
+        self.fast_forward()
+        self.process()
+        self.assertEqual(self.job_statuses(), ["done"])
+        self.assertEqual(len(self.fake.history), 1)
+
+    def test_empty_200_body_counts_as_written(self):
+        self.fake.fail_modes["/sync/watchlist"] = [("empty",)]
+        event = {
+            "id": "f|watchlist",
+            "event": "watchlisted",
+            "scope": "movie",
+            "at": AT,
+            "metaId": "tt0111161",
+            "ids": dict(MOVIE_IDS),
+        }
+        self.push(event, type_="movie", path_id="tt0111161")
+        self.process()
+        self.assertEqual(self.job_statuses(), ["done"])
+
+    def test_connection_reset_retries(self):
+        self.fake.fail_modes["/sync/history"] = [("reset",)]
+        self.push_played_movie()
+        self.process()
+        self.assertEqual(self.job_statuses(), ["pending"])
+        self.fast_forward()
+        self.process()
+        self.assertEqual(self.job_statuses(), ["done"])
+        self.assertEqual(len(self.fake.history), 1)
+
+    def test_failed_history_remove_keeps_ledger_until_retry(self):
+        self.push_played_movie()
+        self.process()
+        self.assertEqual(len(self.fake.history), 1)
+        self.fake.fail_modes["/sync/history/remove"] = [("status", 500, None)]
+        unplayed = self.played_movie(event_id="f|unplayed", at=AT + 60)
+        unplayed["event"] = "unplayed"
+        self.push(unplayed, type_="movie", path_id="tt0111161")
+        self.process()
+        self.assertEqual(self.job_statuses(), ["done", "pending"])
+        self.assertEqual(len(self.fake.history), 1)
+        rows = self.app.store._conn().execute("SELECT COUNT(*) AS n FROM ledger").fetchone()
+        self.assertEqual(rows["n"], 1)
+        self.fast_forward()
+        self.process()
+        self.assertEqual(self.job_statuses(), ["done", "done"])
+        self.assertEqual(self.fake.history, [])
+        rows = self.app.store._conn().execute("SELECT COUNT(*) AS n FROM ledger").fetchone()
+        self.assertEqual(rows["n"], 0)
+
+    def test_outage_then_recovery_drains_backlog_in_order(self):
+        self.fake.fail_paths.add("/sync/history")
+        for n in range(3):
+            self.push_played_movie(event_id=f"outage|{n}", at=AT + n * 100)
+        self.process()
+        self.assertEqual(self.job_statuses(), ["pending"] * 3)
+        self.fake.fail_paths.discard("/sync/history")
+        self.fast_forward()
+        self.process()
+        self.assertEqual(self.job_statuses(), ["done"] * 3)
+        stamps = [e["watched_at"] for e in self.fake.history]
+        self.assertEqual(stamps, [AT, AT + 100, AT + 200])
+
+    def test_refresh_500_is_transient_not_reconnect(self):
+        self.app.store.save_tokens("", "at1", "rt1", int(time.time()) - 10)
+        self.fake.fail_modes["/oauth/token"] = [("status", 500, None)]
+        with self.assertRaises(Exception) as caught:
+            self.app.client.call("", "GET", "/sync/playback")
+        self.assertEqual(getattr(caught.exception, "status", None), 500)
+        self.assertEqual(self.app.store.get_viewer("")["needs_reconnect"], 0)
+        data = self.app.client.call("", "GET", "/sync/playback")
+        self.assertIsInstance(data, list)
+
+    def test_pull_ratings_failure_omits_only_ratings(self):
+        self.connect_viewer("")
+        status, body = http("GET", f"{self.base}/watch_state/pull.json")
+        self.assertIn("ratings", body)
+        self.app.store._write("DELETE FROM pull_cache")
+        self.fake.fail_paths.add("/users/arno/ratings/movies")
+        status, body = http("GET", f"{self.base}/watch_state/pull.json")
+        self.assertEqual(status, 200)
+        self.assertIn("watched", body)
+        self.assertIn("watchlist", body)
+        self.assertNotIn("ratings", body)
+
+
 class ConcurrencyTests(TrackerTestCase):
     def run_threads(self, count, fn):
         errors = []

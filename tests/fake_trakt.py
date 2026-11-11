@@ -8,6 +8,7 @@ paginate with a default limit of 10 when the caller passes no limit.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import re
 import threading
@@ -195,6 +196,7 @@ class FakeTrakt:
         self.schema_errors: list[str] = []
         self.extra_watched_shows: list[JsonDict] = []
         self.fail_paths: set[str] = set()
+        self.fail_modes: dict[str, list[tuple[Any, ...]]] = {}
         self.device_approved = False
         self.refresh_fails = False
         self.refresh_delay = 0.0
@@ -252,6 +254,31 @@ class FakeTrakt:
                         "auth": self.headers.get("Authorization"),
                     }
                 )
+                modes = outer.fail_modes.get(path)
+                if modes:
+                    mode = modes.pop(0)
+                    kind = mode[0]
+                    if kind == "status":
+                        headers = mode[2] if len(mode) > 2 else None
+                        self._reply(mode[1], {"error": "injected"}, headers)
+                        return
+                    if kind == "garbage":
+                        payload = b"this is not json"
+                        self.send_response(200)
+                        self.send_header("Content-Type", "application/json")
+                        self.send_header("Content-Length", str(len(payload)))
+                        self.end_headers()
+                        self.wfile.write(payload)
+                        return
+                    if kind == "empty":
+                        self._reply(200, None)
+                        return
+                    if kind == "reset":
+                        self.close_connection = True
+                        with contextlib.suppress(OSError):
+                            self.connection.shutdown(2)
+                        self.connection.close()
+                        return
                 if path in outer.fail_paths:
                     self._reply(500, {"error": "boom"})
                     return
