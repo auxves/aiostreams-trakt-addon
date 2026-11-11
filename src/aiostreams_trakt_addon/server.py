@@ -6,6 +6,7 @@ import hmac
 import json
 import logging
 import signal
+import sqlite3
 import threading
 import uuid
 from contextlib import suppress
@@ -327,7 +328,12 @@ def run(config: Config) -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
     if not config.install_key:
         raise SystemExit("INSTALL_KEY is required")
-    app = App(config)
+    try:
+        app = App(config)
+    except (OSError, sqlite3.Error) as err:
+        raise SystemExit(
+            f"cannot open the addon database in DATA_DIR {config.data_dir!r}: {err}"
+        ) from None
     app.start_worker()
     server = ThreadingHTTPServer(("0.0.0.0", config.port), make_handler(app))
     # Idle keep-alive connections would otherwise pin handler threads and block exit.

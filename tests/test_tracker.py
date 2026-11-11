@@ -14,7 +14,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
 from aiostreams_trakt_addon.config import Config
 from aiostreams_trakt_addon.mapping import unix_to_iso
-from aiostreams_trakt_addon.server import App, make_handler
+from aiostreams_trakt_addon.server import App, make_handler, run
 from tests.fake_trakt import FakeTrakt
 
 AT = 1757441718
@@ -680,6 +680,67 @@ class ConnectTests(TrackerTestCase):
         finally:
             server.shutdown()
             server.server_close()
+
+
+class OpsTests(TrackerTestCase):
+    def config_for(self, data_dir, key="testkey"):
+        return Config(
+            {
+                "INSTALL_KEY": key,
+                "TRAKT_CLIENT_ID": "cid",
+                "TRAKT_API_BASE": self.fake.base,
+                "DATA_DIR": data_dir,
+            }
+        )
+
+    def test_startup_with_unwritable_data_dir_fails_fast(self):
+        blocker = os.path.join(self.tmp, "blocker")
+        with open(blocker, "w") as handle:
+            handle.write("not a directory")
+        with self.assertRaises(SystemExit) as caught:
+            run(self.config_for(os.path.join(blocker, "sub")))
+        self.assertIn("DATA_DIR", str(caught.exception))
+
+    def test_startup_with_corrupt_database_fails_fast(self):
+        data_dir = tempfile.mkdtemp()
+        with open(os.path.join(data_dir, "tracker.sqlite3"), "wb") as handle:
+            handle.write(b"this is not a sqlite database")
+        with self.assertRaises(SystemExit) as caught:
+            run(self.config_for(data_dir))
+        self.assertIn("database", str(caught.exception))
+
+    def test_install_key_change_keeps_viewer_state(self):
+        self.connect_viewer("")
+        self.push(self.played_movie(), type_="movie", path_id="tt0111161")
+        self.process()
+        app2 = self.make_app(
+            {
+                "INSTALL_KEY": "newkey",
+                "TRAKT_CLIENT_ID": "cid",
+                "TRAKT_CLIENT_SECRET": "csecret",
+                "TRAKT_API_BASE": self.fake.base,
+                "DATA_DIR": self.tmp,
+                "WORKER_POLL_SECONDS": "0.05",
+            }
+        )
+        server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(app2))
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            port = server.server_address[1]
+            status, _ = http("GET", f"http://127.0.0.1:{port}/newkey/manifest.json")
+            self.assertEqual(status, 200)
+            status, _ = http("GET", f"http://127.0.0.1:{port}/testkey/manifest.json")
+            self.assertEqual(status, 404)
+            status, body = http("GET", f"http://127.0.0.1:{port}/newkey/watch_state/pull.json")
+            self.assertEqual(status, 200)
+            self.assertEqual(body["watched"]["movies"], ["tt0111161"])
+            row = app2.store.get_viewer("")
+            self.assertEqual(row["access_token"], "at1")
+        finally:
+            server.shutdown()
+            server.server_close()
+            app2.close()
 
 
 class AuthLifecycleTests(TrackerTestCase):

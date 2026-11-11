@@ -30,4 +30,14 @@ ENV PATH="/app/.venv/bin:$PATH"
 
 WORKDIR /app
 
+RUN groupadd --system addon \
+    && useradd --system --gid addon --home-dir /app addon \
+    && mkdir -p /data \
+    && chown -R addon:addon /app /data
+
+USER addon
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s \
+    CMD python -c "import os, urllib.request; urllib.request.urlopen('http://127.0.0.1:' + os.environ.get('PORT', '8787') + '/healthz', timeout=4)"
+
 ENTRYPOINT [ "aiostreams-trakt-addon" ]

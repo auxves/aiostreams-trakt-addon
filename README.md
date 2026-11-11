@@ -97,7 +97,7 @@ Good to know:
 | `TRAKT_CLIENT_SECRET` | no       |                        | Your Trakt API app's client secret, for apps Trakt issued one. Standard apps have no secret; leave this unset for them. |
 | `TRAKT_API_BASE`      | no       | `https://api.trakt.tv` | Override the Trakt API base URL (tests, proxies).                                                                       |
 | `DATA_DIR`            | no       | `./data`               | Where the addon keeps its data between restarts. Point it at a persistent volume.                                       |
-| `PORT`                | no       | `8787`                 | Listen port (1–65565). Invalid values fail fast at startup.                                                             |
+| `PORT`                | no       | `8787`                 | Listen port (1–65535). Invalid values fail fast at startup.                                                             |
 | `WORKER_POLL_SECONDS` | no       | `0.5`                  | Seconds between background worker passes. Must be >= 0.                                                                 |
 
 Data survives restarts: watch events that arrive while Trakt is

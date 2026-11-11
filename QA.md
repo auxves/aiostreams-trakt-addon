@@ -90,6 +90,11 @@ on every change, including drops.
   needs-reconnect, pushes answer 401, and queued jobs wait. Reconnect on the
   configure page and the backlog drains on its own. A rate-limited or
   erroring refresh does not force a reconnect; only a rejected grant does.
+- Changing `INSTALL_KEY` keeps all state; only the addon URLs move to the
+  new key, and the old key stops working.
+- An unusable `DATA_DIR` or a corrupt database file stops startup with a
+  clear error naming the directory. The addon never deletes or replaces a
+  database it cannot read.
 
 ## 2. Automated verification
 

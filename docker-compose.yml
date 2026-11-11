@@ -7,10 +7,16 @@ services:
       INSTALL_KEY: "replace-with-a-long-random-string"
       # Required: your Trakt API app's client id.
       TRAKT_CLIENT_ID: "replace-with-your-trakt-client-id"
-      # Optional: where the sqlite database lives (persist via volume).
-      # DATA_DIR: "/data"
+      # Optional: only for Trakt apps that were issued a client secret.
+      # TRAKT_CLIENT_SECRET: ""
+      # Optional: Trakt API base URL override (proxies, testing).
+      # TRAKT_API_BASE: "https://api.trakt.tv"
+      # The database lives on the data volume mounted at /data.
+      DATA_DIR: "/data"
       # Optional: listen port inside the container.
       # PORT: "8787"
+      # Optional: seconds between background worker passes.
+      # WORKER_POLL_SECONDS: "0.5"
     ports:
       - "8787:8787"
     volumes:
