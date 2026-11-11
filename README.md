@@ -48,8 +48,10 @@ Good to know:
 - A Trakt account.
 - Your own Trakt API app: create one at trakt.tv under Settings →
   Your API Apps, and keep the client id and client secret for the
-  install step. The sign-in flow uses a device code, so the app needs
-  no redirect URI; enter any URL the form accepts.
+  install step. Sign-in uses a device code and never redirects, but
+  the form requires a Redirect URI: enter exactly
+  `urn:ietf:wg:oauth:2.0:oob`. Every other field can stay at its
+  default.
 - Docker, or Python 3.11 or newer.
 
 ## Install
