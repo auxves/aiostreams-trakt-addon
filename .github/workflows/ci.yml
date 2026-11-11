@@ -1,4 +1,4 @@
-name: ci
+name: CI
 
 on:
   pull_request:
@@ -24,11 +24,11 @@ jobs:
 
       - run: uv sync
       - run: uv run ruff check .
-      - run: uv run mypy aiostreams_trakt_addon
+      - run: uv run mypy src
       - run: uv run pytest
 
   docker:
-    name: Docker Build
+    name: Build Image
     runs-on: ubuntu-latest
 
     permissions:
