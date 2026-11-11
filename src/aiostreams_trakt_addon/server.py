@@ -19,7 +19,8 @@ from .config import Config
 from .manifest import build_manifest
 from .pull import PullService
 from .push import PushService
-from .store import Store, now_seconds
+from .shapecheck import ShapeChecker
+from .store import DeadStats, Store, now_seconds
 from .trakt import TraktClient, TraktError
 from .writes import TraktWrites
 
@@ -50,6 +51,7 @@ class App:
         self.writes = TraktWrites(self.store, self.client)
         self.push = PushService(self.store, self.writes)
         self.pull = PullService(config, self.store, self.client)
+        self.shape_checker = ShapeChecker(self.store, self.client)
         self._worker_stop = threading.Event()
         self._job_event = threading.Event()
         self.store.wake = self._job_event.set
@@ -70,6 +72,7 @@ class App:
         while not self._worker_stop.is_set():
             try:
                 processed = self.push.process_due_jobs()
+                self.shape_checker.maybe_run(now_seconds())
             except Exception:
                 log.exception("worker pass failed")
                 processed = 0
@@ -95,16 +98,86 @@ class App:
             return True
         return self.store.get_viewer(viewer) is not None
 
-    def viewers_list(self) -> list[JsonDict]:
-        return [
-            {
-                "viewer": row.viewer,
-                "connected": row.connected,
-                "username": row.username,
-                "lastSeen": row.last_seen,
+    def viewers_payload(self) -> JsonDict:
+        stats = self.store.dead_job_stats()
+        entries: list[JsonDict] = []
+        discovered_ids: set[str] = set()
+        for row in self.store.discovered_viewers():
+            discovered_ids.add(row.viewer)
+            entries.append(
+                self._viewer_entry(
+                    viewer=row.viewer,
+                    connected=row.connected,
+                    username=row.username,
+                    last_seen=row.last_seen,
+                    owner=False,
+                    needs_reconnect=row.needs_reconnect,
+                    stats=stats.get(row.viewer),
+                )
+            )
+        owner = self.store.get_viewer("")
+        if owner is not None and "" not in discovered_ids:
+            owner_stats = stats.get("")
+            has_state = bool(
+                owner.access_token
+                or owner.needs_reconnect
+                or (owner_stats and owner_stats.count)
+            )
+            if has_state:
+                entries.insert(
+                    0,
+                    self._viewer_entry(
+                        viewer="",
+                        connected=self.store.viewer_connected(""),
+                        username=owner.username,
+                        last_seen=None,
+                        owner=True,
+                        needs_reconnect=owner.needs_reconnect,
+                        stats=owner_stats,
+                    ),
+                )
+        recent = self.store.recent_dead_job()
+        recent_dead: JsonDict | None = None
+        if recent is not None:
+            recent_dead = {
+                "viewer": recent.viewer,
+                "event": recent.event,
+                "error": recent.error,
+                "at": recent.at,
             }
-            for row in self.store.discovered_viewers()
-        ]
+        drift: JsonDict | None = None
+        if self.shape_checker.drift:
+            info = max(self.shape_checker.drift.values(), key=lambda item: item.at)
+            drift = {
+                "endpoint": info.endpoint,
+                "problem": info.problem,
+                "at": info.at,
+                "viewer": info.viewer,
+            }
+        return {"viewers": entries, "drift": drift, "recentDead": recent_dead}
+
+    @staticmethod
+    def _viewer_entry(
+        viewer: str,
+        connected: bool,
+        username: str | None,
+        last_seen: int | None,
+        owner: bool,
+        needs_reconnect: bool,
+        stats: DeadStats | None,
+    ) -> JsonDict:
+        return {
+            "viewer": viewer,
+            "connected": connected,
+            "username": username,
+            "lastSeen": last_seen,
+            "owner": owner,
+            "deadJobs": stats.count if stats else 0,
+            "needsReconnect": needs_reconnect,
+            "lastDeadAt": stats.last_at if stats else None,
+            "lastDeadEvent": stats.last_event if stats else None,
+            "lastDeadError": stats.last_error if stats else None,
+        }
 
     def begin_connect(self, viewer: str) -> tuple[JsonDict | None, str | None]:
         if not self.config.trakt_configured:
@@ -273,12 +346,18 @@ def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
         def do_GET(self) -> None:
             parts, query = _parse_path(self.path)
             if self.path == "/healthz" or parts == ["healthz"]:
+                counts = app.store.health_counts()
                 self._send(
                     200,
                     {
                         "ok": True,
+                        "status": "ok",
                         "trakt_configured": config.trakt_configured,
                         "viewers_connected": app.store.connected_viewer_count(),
+                        "deadJobs": counts.dead_jobs,
+                        "needsReconnect": counts.needs_reconnect,
+                        "pendingJobs": counts.pending_jobs,
+                        "shapeDrift": bool(app.shape_checker.drift),
                     },
                 )
                 return
@@ -296,7 +375,7 @@ def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
                     app.store.record_discovered_viewer(viewer)
                 self._send(200, app.connect_status(viewer))
             elif rest == ["viewers"]:
-                self._send(200, app.viewers_list())
+                self._send(200, app.viewers_payload())
             elif rest == ["watch_state", "pull.json"]:
                 viewer = (query.get("viewer") or [""])[0]
                 if viewer:

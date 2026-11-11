@@ -51,11 +51,11 @@ class PushService:
         try:
             payload = json.loads(job.payload)
         except (TypeError, json.JSONDecodeError) as err:
-            log.warning("job %s has corrupt payload, killing: %s", job.id, err)
+            log.debug("job %s payload unparseable: %s", job.id, err)
             self._store.kill_job(job.id, f"corrupt payload: {err}")
             return
         if not isinstance(payload, dict):
-            log.warning("job %s payload is not an object, killing", job.id)
+            log.debug("job %s payload is not an object", job.id)
             self._store.kill_job(job.id, "payload is not a JSON object")
             return
         event: JsonDict = payload
@@ -73,16 +73,16 @@ class PushService:
     def _handle_failure(self, job: Job, event: JsonDict, err: BaseException) -> None:
         status = getattr(err, "status", None)
         if events.is_scrobble(event):
-            log.warning("dropping scrobble job %s after failure: %s", job.id, err)
+            log.debug("dropping scrobble job %s after failure: %s", job.id, err)
             self._store.kill_job(job.id, str(err))
             return
         if status is not None and status != 429 and 400 <= status < 500:
-            log.warning("dropping job %s after Trakt %s: %s", job.id, status, err)
+            log.debug("dropping job %s after Trakt %s: %s", job.id, status, err)
             self._store.kill_job(job.id, str(err))
             return
         attempts = job.attempts + 1
         if attempts >= MAX_ATTEMPTS:
-            log.warning("job %s exhausted retries: %s", job.id, err)
+            log.debug("job %s exhausted retries: %s", job.id, err)
             self._store.kill_job(job.id, str(err))
             return
         delay = mapping.parse_retry_after(getattr(err, "retry_after", None))
