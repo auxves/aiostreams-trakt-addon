@@ -185,13 +185,20 @@ def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
         server_version = "AIOStreamsTraktAddon/1.0"
 
         def log_message(self, format: str, *args: Any) -> None:
-            log.debug(format, *args)
+            try:
+                message = format % args if args else format
+            except (TypeError, ValueError):
+                message = format
+            if config.install_key:
+                message = message.replace(config.install_key, "<key>")
+            log.debug("%s", message)
 
         def _send(
             self,
             status: int,
             payload: Any = None,
             content_type: str = "application/json",
+            headers: JsonDict | None = None,
         ) -> None:
             if payload is None:
                 body = b""
@@ -204,6 +211,16 @@ def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
                 self.send_header("Content-Type", content_type)
                 self.send_header("Content-Length", str(len(body)))
                 self.send_header("Cache-Control", "no-store")
+                self.send_header("X-Content-Type-Options", "nosniff")
+                if content_type.startswith("text/html"):
+                    self.send_header(
+                        "Content-Security-Policy",
+                        "default-src 'none'; script-src 'unsafe-inline'; "
+                        "style-src 'unsafe-inline'; connect-src 'self'; "
+                        "base-uri 'none'; form-action 'none'",
+                    )
+                for key, value in (headers or {}).items():
+                    self.send_header(key, str(value))
                 self.end_headers()
                 if body:
                     self.wfile.write(body)
@@ -232,10 +249,13 @@ def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
             return parsed
 
         def _key_ok(self, segment: str) -> bool:
-            return hmac.compare_digest(segment, config.install_key)
+            return hmac.compare_digest(
+                segment.encode("utf-8"), config.install_key.encode("utf-8")
+            )
 
         def _not_found(self) -> None:
-            self._send(404, {"error": "not found"})
+            self.close_connection = True
+            self._send(404, {"error": "not found"}, headers={"Connection": "close"})
 
         def do_GET(self) -> None:
             parts, query = _parse_path(self.path)

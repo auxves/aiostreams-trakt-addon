@@ -682,6 +682,58 @@ class ConnectTests(TrackerTestCase):
             server.server_close()
 
 
+class SecurityTests(TrackerTestCase):
+    def test_non_ascii_key_segment_gets_a_clean_404(self):
+        conn = HTTPConnection("127.0.0.1", self.port, timeout=10)
+        conn.request("GET", "/%C3%A9abc/manifest.json")
+        resp = conn.getresponse()
+        body = json.loads(resp.read())
+        conn.close()
+        self.assertEqual(resp.status, 404)
+        self.assertEqual(body, {"error": "not found"})
+        status, body = http("GET", f"http://127.0.0.1:{self.port}/healthz")
+        self.assertEqual(status, 200)
+        self.assertTrue(body["ok"])
+
+    def test_unread_body_does_not_poison_the_next_request(self):
+        conn = HTTPConnection("127.0.0.1", self.port, timeout=10)
+        conn.request(
+            "POST",
+            "/wrongkey/watch_state/push/movie/tt0111161.json",
+            body=json.dumps({"id": "x", "event": "played"}),
+            headers={"Content-Type": "application/json"},
+        )
+        resp = conn.getresponse()
+        resp.read()
+        self.assertEqual(resp.status, 404)
+        conn.request("GET", "/healthz")
+        resp = conn.getresponse()
+        body = json.loads(resp.read())
+        conn.close()
+        self.assertEqual(resp.status, 200)
+        self.assertTrue(body["ok"])
+
+    def test_request_logs_redact_the_install_key(self):
+        with self.assertLogs("aiostreams_trakt_addon", level="DEBUG") as captured:
+            status, _ = http("GET", f"{self.base}/manifest.json")
+            self.assertEqual(status, 200)
+        messages = [record.getMessage() for record in captured.records]
+        self.assertTrue(any("<key>" in message for message in messages))
+        self.assertFalse(any("testkey" in message for message in messages))
+
+    def test_configure_page_security_headers(self):
+        conn = HTTPConnection("127.0.0.1", self.port, timeout=10)
+        conn.request("GET", "/testkey/configure")
+        resp = conn.getresponse()
+        resp.read()
+        conn.close()
+        self.assertEqual(resp.status, 200)
+        self.assertEqual(resp.getheader("X-Content-Type-Options"), "nosniff")
+        policy = resp.getheader("Content-Security-Policy") or ""
+        self.assertIn("default-src 'none'", policy)
+        self.assertIn("connect-src 'self'", policy)
+
+
 class OpsTests(TrackerTestCase):
     def config_for(self, data_dir, key="testkey"):
         return Config(
