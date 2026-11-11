@@ -7,6 +7,7 @@ import time
 import unittest
 import urllib.error
 import urllib.request
+from http.client import HTTPConnection
 from http.server import ThreadingHTTPServer
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
@@ -679,6 +680,144 @@ class ConnectTests(TrackerTestCase):
         finally:
             server.shutdown()
             server.server_close()
+
+
+class AuthLifecycleTests(TrackerTestCase):
+    def raw(self, method, path, body=None, headers=None):
+        conn = HTTPConnection("127.0.0.1", self.port, timeout=10)
+        conn.request(method, path, body=body, headers=headers or {})
+        resp = conn.getresponse()
+        data = resp.read()
+        conn.close()
+        return resp.status, data
+
+    def start_connect(self, viewer):
+        status, body = http("POST", f"{self.base}/connect/start", {"viewer": viewer})
+        self.assertEqual(status, 200)
+        return body
+
+    def backdate_poll(self, viewer):
+        self.app.store._write(
+            "UPDATE pending_devices SET last_poll_at = 0 WHERE viewer = ?", (viewer,)
+        )
+
+    def test_device_code_expires(self):
+        body = self.start_connect("sam")
+        self.assertEqual(body["user_code"], "UC-123")
+        self.app.store._write(
+            "UPDATE pending_devices SET expires_at = ? WHERE viewer = ?",
+            (int(time.time()) - 1, "sam"),
+        )
+        status, body = http("GET", f"{self.base}/connect/status?viewer=sam")
+        self.assertEqual(status, 200)
+        self.assertEqual(body["status"], "expired")
+        self.assertIsNone(self.app.store.get_pending_device("sam"))
+
+    def test_status_polls_respect_the_interval(self):
+        self.start_connect("sam")
+        _status, body = http("GET", f"{self.base}/connect/status?viewer=sam")
+        self.assertEqual(body["status"], "pending")
+        _status, body = http("GET", f"{self.base}/connect/status?viewer=sam")
+        self.assertEqual(body["status"], "pending")
+        self.assertEqual(len(self.fake.calls_to("POST", "/oauth/device/token")), 1)
+
+    def test_unapproved_code_stays_pending(self):
+        self.start_connect("sam")
+        http("GET", f"{self.base}/connect/status?viewer=sam")
+        self.backdate_poll("sam")
+        _status, body = http("GET", f"{self.base}/connect/status?viewer=sam")
+        self.assertEqual(body["status"], "pending")
+        self.assertEqual(len(self.fake.calls_to("POST", "/oauth/device/token")), 2)
+
+    def test_second_connect_issues_a_new_device_code(self):
+        self.start_connect("sam")
+        self.fake.device_approved = True
+        self.backdate_poll("sam")
+        _status, body = http("GET", f"{self.base}/connect/status?viewer=sam")
+        self.assertEqual(body["status"], "connected")
+        self.start_connect("sam")
+        self.assertEqual(len(self.fake.calls_to("POST", "/oauth/device/code")), 2)
+
+    def test_refresh_rotation_chain_uses_the_latest_token(self):
+        self.connect_viewer("rot", expires=int(time.time()) - 10)
+        for _ in range(3):
+            self.app.client.call("rot", "GET", "/sync/playback")
+            row = self.app.store.get_viewer("rot")
+            self.app.store.save_tokens(
+                "rot", row["access_token"], row["refresh_token"], int(time.time()) - 10
+            )
+        used = [
+            c["body"]["refresh_token"] for c in self.fake.calls_to("POST", "/oauth/token")
+        ]
+        self.assertEqual(used, ["rt1", "rt2", "rt3"])
+        self.assertEqual(self.app.store.get_viewer("rot")["refresh_token"], "rt4")
+
+    def test_expiry_mid_burst_refreshes_once(self):
+        self.connect_viewer("", expires=int(time.time()) + 30)
+        for _ in range(20):
+            self.app.client.call("", "GET", "/sync/playback")
+        self.assertEqual(len(self.fake.calls_to("POST", "/oauth/token")), 1)
+
+    def test_revoked_refresh_token_end_to_end(self):
+        self.connect_viewer("")
+        self.fake.refresh_fails = True
+        self.app.store.save_tokens("", "at1", "rt1", int(time.time()) - 10)
+        status, _ = self.push(self.played_movie(), type_="movie", path_id="tt0111161")
+        self.assertEqual(status, 204)
+        self.process()
+        rows = self.app.store._conn().execute("SELECT * FROM jobs").fetchall()
+        self.assertEqual(rows[0]["status"], "pending")
+        self.assertEqual(self.app.store.get_viewer("")["needs_reconnect"], 1)
+        status, _ = self.push(
+            self.played_movie(event_id="after|revoke"), type_="movie", path_id="tt0111161"
+        )
+        self.assertEqual(status, 401)
+        status, body = http("GET", f"{self.base}/watch_state/pull.json")
+        self.assertEqual(status, 200)
+        self.assertEqual(body, {"version": "trakt:none", "items": []})
+
+    def test_wrong_install_key_is_404_on_every_route(self):
+        bad = f"http://127.0.0.1:{self.port}/wrongkey"
+        checks = [
+            ("GET", f"{bad}/manifest.json", None),
+            ("GET", f"{bad}/configure", None),
+            ("GET", f"{bad}/connect/status?viewer=sam", None),
+            ("GET", f"{bad}/watch_state/pull.json", None),
+            ("POST", f"{bad}/connect/start", {"viewer": "sam"}),
+            ("POST", f"{bad}/watch_state/push/movie/tt0111161.json", {"id": "x"}),
+        ]
+        for method, url, payload in checks:
+            with self.subTest(url=url):
+                status, _ = http(method, url, payload)
+                self.assertEqual(status, 404)
+
+    def test_oversized_body_is_rejected(self):
+        self.connect_viewer("")
+        status, _ = self.raw(
+            "POST",
+            "/testkey/watch_state/push/movie/tt0111161.json",
+            body=b"x" * (1024 * 1024 + 1),
+            headers={"Content-Type": "application/json"},
+        )
+        self.assertEqual(status, 400)
+        self.assertEqual(self.job_statuses(), [])
+
+    def test_missing_content_type_is_still_processed(self):
+        self.connect_viewer("")
+        payload = json.dumps(self.played_movie()).encode()
+        status, _ = self.raw(
+            "POST", "/testkey/watch_state/push/movie/tt0111161.json", body=payload
+        )
+        self.assertEqual(status, 204)
+        self.process()
+        self.assertEqual(len(self.fake.history), 1)
+
+    def test_repeated_viewer_parameter_first_value_wins(self):
+        self.connect_viewer("amy")
+        status, _ = http("GET", f"{self.base}/watch_state/pull.json?viewer=ghost&viewer=amy")
+        self.assertEqual(status, 404)
+        status, _ = http("GET", f"{self.base}/watch_state/pull.json?viewer=amy&viewer=ghost")
+        self.assertEqual(status, 200)
 
 
 class FailureTests(TrackerTestCase):
