@@ -7,149 +7,18 @@ import time
 import unittest
 import urllib.error
 import urllib.request
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import ThreadingHTTPServer
 
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
 from aiostreams_trakt_addon.config import Config
+from aiostreams_trakt_addon.mapping import unix_to_iso
 from aiostreams_trakt_addon.server import App, make_handler
-from aiostreams_trakt_addon.sync import unix_to_iso
+from tests.fake_trakt import FakeTrakt
 
 AT = 1757441718
 SHOW_IDS = {"imdb": "tt0903747", "tmdb": "1396", "tvdb": "81189"}
 MOVIE_IDS = {"imdb": "tt0111161", "tmdb": "278", "tvdb": "12345"}
-
-
-class FakeTrakt:
-    def __init__(self):
-        self.calls = []
-        self.device_approved = False
-        self.refresh_fails = False
-        self.fail_reads = set()
-        self.history_movies = []
-        self.history_shows = []
-        self.playback = []
-        self.watched_movies = []
-        self.watched_shows = []
-        self.watchlist_movies = []
-        self.watchlist_shows = []
-        self.ratings = {"movies": [], "shows": [], "seasons": [], "episodes": []}
-        self.hidden = []
-        self.last_activities = {
-            "movies": {"watched_at": "2026-09-01T00:00:00.000Z"},
-            "episodes": {"watched_at": "2026-09-02T00:00:00.000Z"},
-            "shows": {"watched_at": "2026-09-02T00:00:00.000Z"},
-            "seasons": {"watched_at": "2026-09-02T00:00:00.000Z"},
-        }
-        outer = self
-
-        class Handler(BaseHTTPRequestHandler):
-            protocol_version = "HTTP/1.1"
-
-            def log_message(self, fmt, *args):
-                pass
-
-            def _reply(self, status, payload):
-                body = json.dumps(payload).encode() if payload is not None else b""
-                self.send_response(status)
-                self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(body)))
-                self.end_headers()
-                if body:
-                    self.wfile.write(body)
-
-            def _dispatch(self, method):
-                path = self.path.split("?")[0]
-                length = int(self.headers.get("Content-Length") or 0)
-                raw = self.rfile.read(length) if length else b""
-                body = json.loads(raw.decode()) if raw else None
-                outer.calls.append(
-                    {
-                        "method": method,
-                        "path": path,
-                        "body": body,
-                        "auth": self.headers.get("Authorization"),
-                    }
-                )
-                status, payload = outer.handle(method, path, body)
-                self._reply(status, payload)
-
-            def do_GET(self):
-                self._dispatch("GET")
-
-            def do_POST(self):
-                self._dispatch("POST")
-
-        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        self.port = self.server.server_address[1]
-        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
-        self.thread.start()
-
-    @property
-    def base(self):
-        return f"http://127.0.0.1:{self.port}"
-
-    def stop(self):
-        self.server.shutdown()
-        self.server.server_close()
-
-    def calls_to(self, method, path):
-        return [c for c in self.calls if c["method"] == method and c["path"] == path]
-
-    def handle(self, method, path, body):
-        if method == "POST" and path == "/oauth/device/code":
-            return 200, {
-                "device_code": "dc-1",
-                "user_code": "UC-123",
-                "verification_url": "https://trakt.tv/activate",
-                "interval": 0,
-                "expires_in": 600,
-            }
-        if method == "POST" and path == "/oauth/device/token":
-            if not self.device_approved:
-                return 400, {"error": "authorization_pending"}
-            return 200, {
-                "access_token": "at1",
-                "refresh_token": "rt1",
-                "expires_in": 7776000,
-                "created_at": int(time.time()),
-            }
-        if method == "POST" and path == "/oauth/token":
-            if self.refresh_fails:
-                return 400, {"error": "invalid_grant"}
-            return 200, {
-                "access_token": "at2",
-                "refresh_token": "rt2",
-                "expires_in": 7776000,
-                "created_at": int(time.time()),
-            }
-        if method == "GET" and path == "/users/me":
-            return 200, {"username": "arno", "ids": {"slug": "arno", "uuid": "u-1"}}
-        if path in self.fail_reads:
-            return 500, {"error": "boom"}
-        if method == "GET" and path == "/sync/last_activities":
-            return 200, self.last_activities
-        if method == "GET" and path == "/sync/playback":
-            return 200, self.playback
-        if method == "GET" and path == "/sync/watched/movies":
-            return 200, self.watched_movies
-        if method == "GET" and path == "/sync/watched/shows":
-            return 200, self.watched_shows
-        if method == "GET" and path == "/sync/watchlist/movies":
-            return 200, self.watchlist_movies
-        if method == "GET" and path == "/sync/watchlist/shows":
-            return 200, self.watchlist_shows
-        if method == "GET" and path.startswith("/sync/ratings/"):
-            return 200, self.ratings[path.rsplit("/", 1)[1]]
-        if method == "GET" and path.startswith("/sync/history/movies/"):
-            return 200, self.history_movies
-        if method == "GET" and path.startswith("/sync/history/shows/"):
-            return 200, self.history_shows
-        if method == "GET" and path.endswith("/hidden/progress_watched"):
-            return 200, self.hidden
-        if method == "POST":
-            return 200, {}
-        return 404, {"error": "no route"}
 
 
 def http(method, url, body=None):
@@ -192,6 +61,9 @@ class TrackerTestCase(unittest.TestCase):
         self.server.shutdown()
         self.server.server_close()
         self.fake.stop()
+        self.assertEqual(
+            self.fake.not_found, [], "addon called a Trakt endpoint that does not exist"
+        )
 
     def make_app(self, env):
         return App(Config(env))
@@ -214,11 +86,21 @@ class TrackerTestCase(unittest.TestCase):
         return http("POST", url, event)
 
     def process(self):
-        self.app.sync.process_due_jobs()
+        self.app.push.process_due_jobs()
 
     def job_statuses(self):
         rows = self.app.store._conn().execute("SELECT status FROM jobs ORDER BY id").fetchall()
         return [r["status"] for r in rows]
+
+    def played_movie(self, at=AT, event_id="m|tt0111161|played|1757441718000"):
+        return {
+            "id": event_id,
+            "event": "played",
+            "scope": "movie",
+            "at": at,
+            "metaId": "tt0111161",
+            "ids": dict(MOVIE_IDS),
+        }
 
 
 class ManifestTests(TrackerTestCase):
@@ -341,6 +223,9 @@ class PushTests(TrackerTestCase):
         self.assertEqual(episode["number"], 7)
         self.assertEqual(episode["watched_at"], unix_to_iso(AT))
         self.assertEqual(self.fake.calls_to("POST", "/scrobble/stop"), [])
+        self.assertEqual(len(self.fake.history), 1)
+        self.assertEqual(self.fake.history[0]["kind"], "episode")
+        self.assertEqual(self.fake.history[0]["watched_at"], AT)
         rows = self.app.store.ledger_rows("", "episode:tt0903747:3:7")
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0]["watched_at"], AT)
@@ -369,62 +254,89 @@ class PushTests(TrackerTestCase):
         self.assertEqual(len(history), 1)
         episodes = history[0]["body"]["shows"][0]["seasons"][0]["episodes"]
         self.assertEqual([e["number"] for e in episodes], [1, 2])
+        self.assertEqual(len(self.fake.history), 2)
         self.assertEqual(len(self.app.store.ledger_rows("", "episode:tt0903747:3:1")), 1)
         self.assertEqual(len(self.app.store.ledger_rows("", "episode:tt0903747:3:2")), 1)
 
-    def test_unplayed_removes_only_ledger_matched_play(self):
+    def test_unplayed_removes_ledger_play_and_leaves_foreign_play(self):
         self.connect_viewer("")
-        played = {
-            "id": "m|tt0111161|played|1757441718000",
-            "event": "played",
-            "scope": "movie",
-            "at": AT,
-            "metaId": "tt0111161",
-            "ids": dict(MOVIE_IDS),
-        }
-        self.push(played, type_="movie", path_id="tt0111161")
+        self.push(self.played_movie(), type_="movie", path_id="tt0111161")
         self.process()
-        self.assertEqual(len(self.app.store.ledger_rows("", "movie:tt0111161")), 1)
-        foreign_at = AT - 86400 * 30
-        self.fake.history_movies = [
-            {
-                "id": 111,
-                "watched_at": unix_to_iso(AT),
-                "type": "movie",
-                "movie": {"ids": MOVIE_IDS},
-            },
-            {
-                "id": 222,
-                "watched_at": unix_to_iso(foreign_at),
-                "type": "movie",
-                "movie": {"ids": MOVIE_IDS},
-            },
-        ]
-        unplayed = dict(played)
-        unplayed["id"] = "m|tt0111161|unplayed|1757449999000"
+        self.assertEqual(len(self.fake.history), 1)
+        foreign = self.fake.seed_history_movie(MOVIE_IDS, AT - 86400 * 30)
+        unplayed = self.played_movie(at=AT + 5000, event_id="m|tt0111161|unplayed|1757449999000")
         unplayed["event"] = "unplayed"
-        unplayed["at"] = AT + 5000
         self.push(unplayed, type_="movie", path_id="tt0111161")
         self.process()
         removes = self.fake.calls_to("POST", "/sync/history/remove")
         self.assertEqual(len(removes), 1)
-        self.assertEqual(removes[0]["body"], {"ids": [111]})
+        self.assertEqual(
+            removes[0]["body"],
+            {"movies": [{"ids": {"imdb": "tt0111161", "tmdb": 278, "tvdb": 12345},
+                          "watched_at": unix_to_iso(AT)}]},
+        )
+        self.assertEqual(self.fake.history, [foreign])
         self.assertEqual(self.app.store.ledger_rows("", "movie:tt0111161"), [])
+
+    def test_unplayed_episode_leaves_foreign_play_untouched(self):
+        self.connect_viewer("")
+        played = {
+            "id": "e|tt0903747:3:7|played|1757441718000",
+            "event": "played",
+            "scope": "episode",
+            "at": AT,
+            "metaId": "tt0903747",
+            "videoId": "tt0903747:3:7",
+            "season": 3,
+            "episode": 7,
+            "ids": dict(SHOW_IDS),
+        }
+        self.push(played)
+        self.process()
+        foreign = self.fake.seed_history_episode(SHOW_IDS, 3, 7, AT - 86400 * 7)
+        unplayed = dict(played)
+        unplayed["id"] = "e|tt0903747:3:7|unplayed|1757449999000"
+        unplayed["event"] = "unplayed"
+        self.push(unplayed)
+        self.process()
+        self.assertEqual(self.fake.history, [foreign])
+        self.assertEqual(self.app.store.ledger_rows("", "episode:tt0903747:3:7"), [])
+
+    def test_bulk_unplayed_removes_every_video(self):
+        self.connect_viewer("")
+        bulk = {
+            "id": "b|tt0903747:3|played|1757441718000|1",
+            "event": "played",
+            "scope": "season",
+            "at": AT,
+            "metaId": "tt0903747",
+            "season": 3,
+            "videos": [
+                {"videoId": "tt0903747:3:1", "season": 3, "episode": 1},
+                {"videoId": "tt0903747:3:2", "season": 3, "episode": 2},
+            ],
+            "part": 1,
+            "parts": 1,
+            "ids": dict(SHOW_IDS),
+        }
+        self.push(bulk, type_="series", path_id="tt0903747")
+        self.process()
+        self.assertEqual(len(self.fake.history), 2)
+        unbulk = dict(bulk)
+        unbulk["id"] = "b|tt0903747:3|unplayed|1757449999000|1"
+        unbulk["event"] = "unplayed"
+        self.push(unbulk, type_="series", path_id="tt0903747")
+        self.process()
+        self.assertEqual(self.fake.history, [])
+        self.assertEqual(len(self.fake.calls_to("POST", "/sync/history/remove")), 1)
 
     def test_unplayed_without_ledger_is_noop(self):
         self.connect_viewer("")
-        unplayed = {
-            "id": "m|tt0111161|unplayed|1757449999000",
-            "event": "unplayed",
-            "scope": "movie",
-            "at": AT,
-            "metaId": "tt0111161",
-            "ids": dict(MOVIE_IDS),
-        }
+        unplayed = self.played_movie(event_id="m|tt0111161|unplayed|1757449999000")
+        unplayed["event"] = "unplayed"
         self.push(unplayed, type_="movie", path_id="tt0111161")
         self.process()
-        self.assertEqual(self.fake.calls_to("POST", "/sync/history/remove"), [])
-        self.assertEqual(self.fake.calls_to("GET", "/sync/history/movies/tt0111161"), [])
+        self.assertEqual(self.fake.calls, [])
         self.assertEqual(self.job_statuses(), ["done"])
 
     def test_anime_only_ids_skip_trakt_write(self):
@@ -443,7 +355,7 @@ class PushTests(TrackerTestCase):
         status, _ = self.push(event, type_="series", path_id="kitsu:42323:7")
         self.assertEqual(status, 204)
         self.process()
-        self.assertEqual(self.fake.calls_to("POST", "/sync/history"), [])
+        self.assertEqual(self.fake.calls, [])
         self.assertEqual(self.job_statuses(), ["done"])
 
     def test_scrobble_start_and_pause(self):
@@ -456,12 +368,26 @@ class PushTests(TrackerTestCase):
             event["positionMs"] = 1410000
             self.push(event)
         self.process()
-        starts = self.fake.calls_to("POST", "/scrobble/start")
-        pauses = self.fake.calls_to("POST", "/scrobble/pause")
+        starts = [s for s in self.fake.scrobbles if s["action"] == "start"]
+        pauses = [s for s in self.fake.scrobbles if s["action"] == "pause"]
         self.assertEqual(len(starts), 1)
         self.assertEqual(len(pauses), 1)
         self.assertEqual(starts[0]["body"]["progress"], 50.0)
         self.assertEqual(starts[0]["body"]["episode"], {"season": 3, "number": 7})
+        self.assertEqual(
+            starts[0]["body"]["show"]["ids"], {"imdb": "tt0903747", "tmdb": 1396, "tvdb": 81189}
+        )
+
+    def test_scrobble_stop_when_not_played(self):
+        self.connect_viewer("")
+        event = self.stop_event()
+        event["played"] = False
+        self.push(event)
+        self.process()
+        stops = [s for s in self.fake.scrobbles if s["action"] == "stop"]
+        self.assertEqual(len(stops), 1)
+        self.assertEqual(self.fake.calls_to("POST", "/sync/history"), [])
+        self.assertEqual(self.fake.history, [])
 
     def test_scrobble_skipped_without_duration(self):
         self.connect_viewer("")
@@ -471,24 +397,137 @@ class PushTests(TrackerTestCase):
         del event["durationMs"]
         self.push(event)
         self.process()
-        self.assertEqual(self.fake.calls_to("POST", "/scrobble/start"), [])
+        self.assertEqual(self.fake.scrobbles, [])
         self.assertEqual(self.job_statuses(), ["done"])
 
-    def test_token_refresh_rotates_and_persists(self):
-        self.connect_viewer("", access="at1", refresh="rt1", expires=int(time.time()) - 10)
-        played = {
-            "id": "m|tt0111161|played|1757441718000",
-            "event": "played",
+    def test_watchlist_round_trip(self):
+        self.connect_viewer("")
+        event = {
+            "id": "w|s|tt0903747|watchlisted|1757441718000",
+            "event": "watchlisted",
+            "scope": "series",
+            "at": AT,
+            "metaId": "tt0903747",
+            "ids": dict(SHOW_IDS),
+        }
+        self.push(event, type_="series", path_id="tt0903747")
+        self.process()
+        self.assertEqual(len(self.fake.watchlist), 1)
+        self.assertEqual(self.fake.watchlist[0]["kind"], "show")
+        event["id"] = "w|s|tt0903747|unwatchlisted|1757449999000"
+        event["event"] = "unwatchlisted"
+        self.push(event, type_="series", path_id="tt0903747")
+        self.process()
+        self.assertEqual(self.fake.watchlist, [])
+        movie = {
+            "id": "w|m|tt0111161|watchlisted|1757441718000",
+            "event": "watchlisted",
             "scope": "movie",
             "at": AT,
             "metaId": "tt0111161",
             "ids": dict(MOVIE_IDS),
         }
-        self.push(played, type_="movie", path_id="tt0111161")
+        self.push(movie, type_="movie", path_id="tt0111161")
+        self.process()
+        self.assertEqual(len(self.fake.watchlist), 1)
+        self.assertEqual(self.fake.watchlist[0]["kind"], "movie")
+
+    def test_ratings_round_trip_all_scopes(self):
+        self.connect_viewer("")
+
+        def rated(scope, rating, **kw):
+            event = {
+                "id": f"r|{scope}|{kw.get('season')}|{kw.get('episode')}|rated|1757441718000",
+                "event": "rated",
+                "scope": scope,
+                "at": AT,
+                "rating": rating,
+                "ids": dict(MOVIE_IDS if scope == "movie" else SHOW_IDS),
+                **kw,
+            }
+            if scope == "movie":
+                event["metaId"] = "tt0111161"
+                self.push(event, type_="movie", path_id="tt0111161")
+            elif scope == "episode":
+                event["metaId"] = "tt0903747"
+                event["videoId"] = "tt0903747:3:7"
+                self.push(event)
+            else:
+                event["metaId"] = "tt0903747"
+                self.push(event, type_="series", path_id="tt0903747")
+            self.process()
+            return event
+
+        def unrated(event):
+            event = dict(event)
+            event["id"] = event["id"].replace("rated", "unrated")
+            event["event"] = "unrated"
+            event.pop("rating", None)
+            scope = event["scope"]
+            if scope == "movie":
+                self.push(event, type_="movie", path_id="tt0111161")
+            elif scope == "episode":
+                self.push(event)
+            else:
+                self.push(event, type_="series", path_id="tt0903747")
+            self.process()
+
+        movie = rated("movie", 9)
+        self.assertEqual(len(self.fake.ratings), 1)
+        unrated(movie)
+        self.assertEqual(self.fake.ratings, {})
+
+        show = rated("series", 8)
+        self.assertEqual(len(self.fake.ratings), 1)
+        unrated(show)
+        self.assertEqual(self.fake.ratings, {})
+
+        season = rated("season", 7, season=3)
+        self.assertEqual(len(self.fake.ratings), 1)
+        stored = next(iter(self.fake.ratings.values()))
+        self.assertEqual(stored["kind"], "season")
+        self.assertEqual(stored["season"], 3)
+        unrated(season)
+        self.assertEqual(self.fake.ratings, {})
+
+        episode = rated("episode", 8.5, season=3, episode=7)
+        self.assertEqual(len(self.fake.ratings), 1)
+        stored = next(iter(self.fake.ratings.values()))
+        self.assertEqual(stored["kind"], "episode")
+        self.assertEqual(stored["rating"], 9)
+        unrated(episode)
+        self.assertEqual(self.fake.ratings, {})
+
+    def test_dropped_round_trip_uses_dropped_section(self):
+        self.connect_viewer("")
+        event = {
+            "id": "d|tt0903747|dropped|1757441718000",
+            "event": "dropped",
+            "scope": "series",
+            "at": AT,
+            "metaId": "tt0903747",
+            "ids": dict(SHOW_IDS),
+        }
+        self.push(event, type_="series", path_id="tt0903747")
+        self.process()
+        self.assertEqual(len(self.fake.calls_to("POST", "/users/hidden/dropped")), 1)
+        self.assertEqual(len(self.fake.hidden["dropped"]), 1)
+        self.assertEqual(self.fake.hidden["progress_watched"], [])
+        event["id"] = "d|tt0903747|undropped|1757449999000"
+        event["event"] = "undropped"
+        self.push(event, type_="series", path_id="tt0903747")
+        self.process()
+        self.assertEqual(len(self.fake.calls_to("POST", "/users/hidden/dropped/remove")), 1)
+        self.assertEqual(self.fake.hidden["dropped"], [])
+
+    def test_token_refresh_rotates_and_persists(self):
+        self.connect_viewer("", access="at1", refresh="rt1", expires=int(time.time()) - 10)
+        self.push(self.played_movie(), type_="movie", path_id="tt0111161")
         self.process()
         refreshes = self.fake.calls_to("POST", "/oauth/token")
         self.assertEqual(len(refreshes), 1)
         self.assertEqual(refreshes[0]["body"]["refresh_token"], "rt1")
+        self.assertEqual(refreshes[0]["body"]["client_secret"], "csecret")
         row = self.app.store.get_viewer("")
         self.assertEqual(row["access_token"], "at2")
         self.assertEqual(row["refresh_token"], "rt2")
@@ -496,7 +535,99 @@ class PushTests(TrackerTestCase):
         self.assertEqual(history[0]["auth"], "Bearer at2")
 
 
+class LatencyTests(TrackerTestCase):
+    def make_worker_app(self):
+        app = self.make_app(
+            {
+                "INSTALL_KEY": "testkey",
+                "TRAKT_CLIENT_ID": "cid",
+                "TRAKT_CLIENT_SECRET": "csecret",
+                "TRAKT_API_BASE": self.fake.base,
+                "DATA_DIR": tempfile.mkdtemp(),
+            }
+        )
+        server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(app))
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        return app, server
+
+    def test_event_reaches_trakt_within_two_seconds(self):
+        app, server = self.make_worker_app()
+        try:
+            app.store.ensure_viewer("")
+            app.store.save_tokens("", "at1", "rt1", int(time.time()) + 86400)
+            app.start_worker()
+            base = f"http://127.0.0.1:{server.server_address[1]}/testkey"
+            started = time.monotonic()
+            status, _ = http(
+                "POST", f"{base}/watch_state/push/movie/tt0111161.json", self.played_movie()
+            )
+            self.assertEqual(status, 204)
+            deadline = started + 2.0
+            while time.monotonic() < deadline and not self.fake.history:
+                time.sleep(0.01)
+            elapsed = time.monotonic() - started
+            self.assertEqual(len(self.fake.history), 1)
+            self.assertLess(elapsed, 2.0)
+        finally:
+            app.stop_worker()
+            server.shutdown()
+            server.server_close()
+
+    def test_burst_of_twenty_events_drains(self):
+        app, server = self.make_worker_app()
+        try:
+            app.store.ensure_viewer("")
+            app.store.save_tokens("", "at1", "rt1", int(time.time()) + 86400)
+            app.start_worker()
+            base = f"http://127.0.0.1:{server.server_address[1]}/testkey"
+            started = time.monotonic()
+            for i in range(20):
+                imdb = f"tt2{i:06d}"
+                event = {
+                    "id": f"m|{imdb}|played|1757441718000",
+                    "event": "played",
+                    "scope": "movie",
+                    "at": AT,
+                    "metaId": imdb,
+                    "ids": {"imdb": imdb},
+                }
+                status, _ = http(
+                    "POST", f"{base}/watch_state/push/movie/{imdb}.json", event
+                )
+                self.assertEqual(status, 204)
+            deadline = started + 5.0
+            while time.monotonic() < deadline and len(self.fake.history) < 20:
+                time.sleep(0.01)
+            elapsed = time.monotonic() - started
+            self.assertEqual(len(self.fake.history), 20)
+            self.assertLess(elapsed, 5.0)
+        finally:
+            app.stop_worker()
+            server.shutdown()
+            server.server_close()
+
+
 class ConnectTests(TrackerTestCase):
+    def test_device_flow(self):
+        status, body = http("POST", f"{self.base}/connect/start", {"viewer": "sam"})
+        self.assertEqual(status, 200)
+        self.assertEqual(body["user_code"], "UC-123")
+        status, body = http("GET", f"{self.base}/connect/status?viewer=sam")
+        self.assertEqual(body["status"], "pending")
+        self.fake.device_approved = True
+        self.app.store._write(
+            "UPDATE pending_devices SET last_poll_at = 0 WHERE viewer = ?", ("sam",)
+        )
+        status, body = http("GET", f"{self.base}/connect/status?viewer=sam")
+        self.assertEqual(body["status"], "connected")
+        self.assertEqual(body["username"], "arno")
+        row = self.app.store.get_viewer("sam")
+        self.assertEqual(row["slug"], "arno")
+        self.assertEqual(row["access_token"], "at1")
+        settings = self.fake.calls_to("GET", "/users/settings")
+        self.assertEqual(len(settings), 1)
+
     def test_device_flow_and_refresh_without_client_secret(self):
         app = self.make_app(
             {
@@ -517,6 +648,9 @@ class ConnectTests(TrackerTestCase):
             status, body = http("POST", f"{base}/connect/start", {"viewer": "sam"})
             self.assertEqual(status, 200)
             self.fake.device_approved = True
+            app.store._write(
+                "UPDATE pending_devices SET last_poll_at = 0 WHERE viewer = ?", ("sam",)
+            )
             status, body = http("GET", f"{base}/connect/status?viewer=sam")
             self.assertEqual(body["status"], "connected")
             token_calls = self.fake.calls_to("POST", "/oauth/device/token")
@@ -532,135 +666,157 @@ class ConnectTests(TrackerTestCase):
             server.shutdown()
             server.server_close()
 
-    def test_device_flow(self):
-        status, body = http("POST", f"{self.base}/connect/start", {"viewer": "sam"})
-        self.assertEqual(status, 200)
-        self.assertEqual(body["user_code"], "UC-123")
-        status, body = http("GET", f"{self.base}/connect/status?viewer=sam")
-        self.assertEqual(body["status"], "pending")
-        self.fake.device_approved = True
-        # The fake returns interval=0, which the server clamps to >= 1s, so
-        # backdate the last poll to simulate the interval elapsing.
-        self.app.store._write(
-            "UPDATE pending_devices SET last_poll_at = 0 WHERE viewer = ?", ("sam",)
-        )
-        status, body = http("GET", f"{self.base}/connect/status?viewer=sam")
-        self.assertEqual(body["status"], "connected")
-        self.assertEqual(body["username"], "arno")
-        row = self.app.store.get_viewer("sam")
-        self.assertEqual(row["slug"], "arno")
-        self.assertEqual(row["access_token"], "at1")
-
 
 class PullTests(TrackerTestCase):
     def seed_pull_data(self):
-        self.fake.watched_movies = [
-            {
-                "plays": 1,
-                "last_watched_at": unix_to_iso(AT),
-                "movie": {"title": "Shawshank", "ids": dict(MOVIE_IDS)},
-            }
-        ]
-        self.fake.watched_shows = [
-            {
-                "plays": 2,
-                "last_watched_at": unix_to_iso(AT),
-                "show": {"title": "Breaking Bad", "ids": dict(SHOW_IDS)},
-                "seasons": [
-                    {
-                        "number": 3,
-                        "episodes": [
-                            {"number": 7, "plays": 1, "last_watched_at": unix_to_iso(AT)},
-                            {"number": 8, "plays": 1, "last_watched_at": unix_to_iso(AT - 100)},
-                        ],
-                    }
-                ],
-            }
-        ]
-        self.fake.watchlist_movies = [
-            {
-                "listed_at": unix_to_iso(AT - 1000),
-                "type": "movie",
-                "movie": {"ids": dict(MOVIE_IDS)},
-            }
-        ]
-        self.fake.ratings["movies"] = [
-            {"rating": 9, "rated_at": unix_to_iso(AT - 2000), "movie": {"ids": dict(MOVIE_IDS)}}
-        ]
-        self.fake.hidden = [{"type": "show", "show": {"ids": dict(SHOW_IDS)}}]
+        self.fake.seed_history_movie(MOVIE_IDS, AT)
+        self.fake.seed_history_episode(SHOW_IDS, 3, 7, AT)
+        self.fake.seed_history_episode(SHOW_IDS, 3, 8, AT - 100)
+        for i in range(15):
+            self.fake.seed_watchlist("movie", {"imdb": f"tt3{i:06d}"}, AT - 1000 - i)
+        self.fake.seed_watchlist("show", SHOW_IDS, AT - 500)
+        self.fake.seed_watchlist("movie", MOVIE_IDS, AT - 1000)
+        for i in range(12):
+            self.fake.seed_rating("movie", {"imdb": f"tt4{i:06d}"}, 5 + (i % 5), AT - 2000 - i)
+        self.fake.seed_rating("movie", MOVIE_IDS, 9, AT - 2000)
+        self.fake.seed_rating("show", SHOW_IDS, 8, AT - 2100)
+        self.fake.seed_rating("season", SHOW_IDS, 7, AT - 2200, season=3)
+        self.fake.seed_rating("episode", SHOW_IDS, 10, AT - 2300, season=3, episode=7)
+        dropped_ids = {"imdb": "tt0460681", "tmdb": "1622", "tvdb": "78901"}
+        self.fake.seed_hidden("dropped", dropped_ids, AT - 3000)
+        self.fake.seed_hidden("progress_watched", SHOW_IDS, AT - 3000)
         self.fake.playback = [
             {
                 "type": "episode",
                 "progress": 42.5,
                 "paused_at": unix_to_iso(AT),
+                "id": 1,
                 "show": {"ids": dict(SHOW_IDS)},
                 "episode": {"season": 3, "number": 11},
             }
         ]
 
-    def test_pull_full_and_since_match(self):
+    def test_pull_full(self):
         self.connect_viewer("")
         self.seed_pull_data()
         status, body = http("GET", f"{self.base}/watch_state/pull.json")
         self.assertEqual(status, 200)
-        version = body["version"]
-        self.assertTrue(version.startswith("trakt") is False)
         self.assertEqual(body["watched"]["movies"], ["tt0111161"])
         self.assertEqual(sorted(body["watched"]["episodes"]), ["tt0903747:3:7", "tt0903747:3:8"])
         self.assertEqual(body["watched"]["counts"]["tt0903747"], {"watched": 2, "total": 0})
         self.assertEqual(body["watched"]["counts"]["tmdb:1396"], {"watched": 2, "total": 0})
         self.assertEqual(body["watched"]["nextUp"][0]["videoId"], "tt0903747:3:7")
         self.assertEqual(body["watched"]["nextUp"][0]["at"], AT)
-        self.assertIn("tt0903747", body["watched"]["dropped"])
-        self.assertEqual(
-            body["watchlist"], [{"type": "movie", "metaId": "tt0111161", "at": AT - 1000}]
-        )
-        self.assertEqual(
+        self.assertIn("tt0460681", body["watched"]["dropped"])
+        self.assertIn("tmdb:1622", body["watched"]["dropped"])
+        self.assertNotIn("tt0903747", body["watched"]["dropped"])
+        self.assertEqual(len(body["watchlist"]), 17)
+        self.assertIn({"type": "movie", "metaId": "tt0111161", "at": AT - 1000}, body["watchlist"])
+        self.assertEqual(len(body["ratings"]), 16)
+        self.assertIn(
+            {"type": "movie", "metaId": "tt0111161", "rating": 9, "at": AT - 2000},
             body["ratings"],
-            [{"type": "movie", "metaId": "tt0111161", "rating": 9, "at": AT - 2000}],
+        )
+        self.assertIn(
+            {"type": "series", "metaId": "tt0903747", "season": 3, "rating": 7, "at": AT - 2200},
+            body["ratings"],
+        )
+        self.assertIn(
+            {
+                "type": "series",
+                "metaId": "tt0903747",
+                "videoId": "tt0903747:3:7",
+                "rating": 10,
+                "at": AT - 2300,
+            },
+            body["ratings"],
         )
         self.assertEqual(len(body["items"]), 1)
         self.assertEqual(body["items"][0]["videoId"], "tt0903747:3:11")
         self.assertEqual(body["items"][0]["progressPercent"], 42.5)
+        list_gets = [
+            c
+            for c in self.fake.calls
+            if c["method"] == "GET" and c["path"].startswith("/sync/watchlist/")
+        ]
+        self.assertTrue(list_gets)
+        for call in list_gets:
+            self.assertEqual(call["query"].get("limit"), ["250"])
 
-        status, body = http("GET", f"{self.base}/watch_state/pull.json?since={version}")
-        self.assertEqual(status, 200)
-        self.assertEqual(body["version"], version)
-        # Since-matches-version returns a consistent shape with empty blocks.
-        self.assertIsNone(body["watched"])
-        self.assertEqual(body["watchlist"], [])
-        self.assertEqual(body["ratings"], [])
-        self.assertIn("items", body)
-
-    def test_pull_upstream_failure_returns_empty_blocks(self):
+    def test_pull_since_match_returns_only_version_and_items(self):
         self.connect_viewer("")
         self.seed_pull_data()
-        self.fake.fail_reads.update(
-            {
-                "/sync/watched/movies",
-                "/sync/watched/shows",
-                "/sync/watchlist/movies",
-                "/sync/watchlist/shows",
-                "/sync/ratings/movies",
-                "/sync/ratings/shows",
-                "/sync/ratings/seasons",
-                "/sync/ratings/episodes",
-            }
-        )
+        status, body = http("GET", f"{self.base}/watch_state/pull.json")
+        version = body["version"]
+        status, body = http("GET", f"{self.base}/watch_state/pull.json?since={version}")
+        self.assertEqual(status, 200)
+        self.assertEqual(set(body.keys()), {"version", "items"})
+        self.assertEqual(body["version"], version)
+        self.assertEqual(len(body["items"]), 1)
+
+    def test_pull_watched_failure_omits_watched_block(self):
+        self.connect_viewer("")
+        self.seed_pull_data()
+        self.fake.fail_paths.add("/sync/watched/movies")
         status, body = http("GET", f"{self.base}/watch_state/pull.json")
         self.assertEqual(status, 200)
-        self.assertIsNone(body["watched"])
-        self.assertEqual(body["watchlist"], [])
-        self.assertEqual(body["ratings"], [])
-        self.assertIn("items", body)
+        self.assertNotIn("watched", body)
+        self.assertIn("watchlist", body)
+        self.assertIn("ratings", body)
+
+    def test_pull_dropped_failure_omits_watched_block(self):
+        self.connect_viewer("")
+        self.seed_pull_data()
+        self.fake.fail_paths.add("/users/hidden/dropped")
+        status, body = http("GET", f"{self.base}/watch_state/pull.json")
+        self.assertEqual(status, 200)
+        self.assertNotIn("watched", body)
+
+    def test_pull_watchlist_failure_omits_watchlist_block(self):
+        self.connect_viewer("")
+        self.seed_pull_data()
+        self.fake.fail_paths.add("/sync/watchlist/movies/rank/asc")
+        status, body = http("GET", f"{self.base}/watch_state/pull.json")
+        self.assertEqual(status, 200)
+        self.assertNotIn("watchlist", body)
+        self.assertIn("watched", body)
 
     def test_pull_without_connection_is_empty_and_safe(self):
         status, body = http("GET", f"{self.base}/watch_state/pull.json?viewer=ghost")
         self.assertEqual(status, 200)
-        self.assertEqual(body["items"], [])
-        self.assertIsNone(body["watched"])
-        self.assertEqual(body["watchlist"], [])
-        self.assertEqual(body["ratings"], [])
+        self.assertEqual(body, {"version": "trakt:none", "items": []})
+
+    def test_drop_changes_version_and_appears_in_pull(self):
+        self.connect_viewer("")
+        _status, body = http("GET", f"{self.base}/watch_state/pull.json")
+        first_version = body["version"]
+        self.assertEqual(body["watched"]["dropped"], [])
+        event = {
+            "id": "d|tt0903747|dropped|1757441718000",
+            "event": "dropped",
+            "scope": "series",
+            "at": AT,
+            "metaId": "tt0903747",
+            "ids": dict(SHOW_IDS),
+        }
+        self.push(event, type_="series", path_id="tt0903747")
+        self.process()
+        _status, body = http("GET", f"{self.base}/watch_state/pull.json")
+        self.assertNotEqual(body["version"], first_version)
+        self.assertIn("tt0903747", body["watched"]["dropped"])
+
+    def test_unplayed_removes_title_from_watched_pull(self):
+        self.connect_viewer("")
+        self.push(self.played_movie(), type_="movie", path_id="tt0111161")
+        self.process()
+        _status, body = http("GET", f"{self.base}/watch_state/pull.json")
+        self.assertEqual(body["watched"]["movies"], ["tt0111161"])
+        unplayed = self.played_movie(at=AT + 5000, event_id="m|tt0111161|unplayed|1757449999000")
+        unplayed["event"] = "unplayed"
+        self.push(unplayed, type_="movie", path_id="tt0111161")
+        self.process()
+        _status, body = http("GET", f"{self.base}/watch_state/pull.json")
+        self.assertEqual(body["watched"]["movies"], [])
 
 
 if __name__ == "__main__":

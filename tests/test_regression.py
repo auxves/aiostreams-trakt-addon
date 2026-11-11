@@ -5,14 +5,13 @@ import sys
 import time
 import unittest
 
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
 from aiostreams_trakt_addon.config import Config, ConfigError
-from aiostreams_trakt_addon.sync import (
+from aiostreams_trakt_addon.mapping import (
     base_id,
     iso_to_unix,
     parse_retry_after,
-    path_id,
 )
 from aiostreams_trakt_addon.trakt import NeedsReconnect, TraktError
 from tests.test_tracker import AT, MOVIE_IDS, SHOW_IDS, TrackerTestCase, http
@@ -22,10 +21,9 @@ class IdCollisionTests(unittest.TestCase):
     def test_tmdb_tvdb_same_number_do_not_collide(self):
         tmdb_ids = {"tmdb": "123"}
         tvdb_ids = {"tvdb": "123"}
-        self.assertNotEqual(path_id(tmdb_ids), path_id(tvdb_ids))
         self.assertNotEqual(base_id(tmdb_ids), base_id(tvdb_ids))
-        self.assertEqual(path_id(tmdb_ids), "tmdb:123")
-        self.assertEqual(path_id(tvdb_ids), "tvdb:123")
+        self.assertEqual(base_id(tmdb_ids), "tmdb:123")
+        self.assertEqual(base_id(tvdb_ids), "tvdb:123")
 
 
 class RetryAfterTests(unittest.TestCase):
@@ -49,13 +47,12 @@ class RetryAfterTests(unittest.TestCase):
 class RefreshTests(TrackerTestCase):
     def test_refresh_429_does_not_require_reconnect(self):
         self.connect_viewer("")
-        self.fake.fail_reads.add("/oauth/token")
         orig_handle = self.fake.handle
 
-        def handle(method, path, body):
+        def handle(method, path, query, body):
             if method == "POST" and path == "/oauth/token":
-                return 429, {"error": "rate limited"}
-            return orig_handle(method, path, body)
+                return 429, {"error": "rate limited"}, None
+            return orig_handle(method, path, query, body)
 
         self.fake.handle = handle
         # Expire the token so a refresh is attempted.
@@ -76,7 +73,7 @@ class RefreshTests(TrackerTestCase):
 
 
 class TimestampMatchingTests(TrackerTestCase):
-    def test_missing_timestamps_never_match(self):
+    def test_played_without_at_records_current_time_and_unplays(self):
         self.connect_viewer("")
         played = {
             "id": "m|tt0111161|played|1757441718000",
@@ -85,23 +82,22 @@ class TimestampMatchingTests(TrackerTestCase):
             "metaId": "tt0111161",
             "ids": dict(MOVIE_IDS),
         }
+        before = int(time.time())
         self.push(played, type_="movie", path_id="tt0111161")
         self.process()
         rows = self.app.store.ledger_rows("", "movie:tt0111161")
         self.assertEqual(len(rows), 1)
-        self.assertIsNone(rows[0]["watched_at"])
-        # Upstream history entry also lacks watched_at: must not match.
-        self.fake.history_movies = [
-            {"id": 111, "type": "movie", "movie": {"ids": MOVIE_IDS}},
-        ]
+        self.assertIsNotNone(rows[0]["watched_at"])
+        self.assertGreaterEqual(rows[0]["watched_at"], before)
+        self.assertLessEqual(rows[0]["watched_at"], int(time.time()))
+        self.assertEqual(len(self.fake.history), 1)
         unplayed = dict(played)
         unplayed["id"] = "m|tt0111161|unplayed|1757449999000"
         unplayed["event"] = "unplayed"
         self.push(unplayed, type_="movie", path_id="tt0111161")
         self.process()
-        self.assertEqual(self.fake.calls_to("POST", "/sync/history/remove"), [])
-        # Ledger row survives since nothing matched.
-        self.assertEqual(len(self.app.store.ledger_rows("", "movie:tt0111161")), 1)
+        self.assertEqual(self.fake.history, [])
+        self.assertEqual(self.app.store.ledger_rows("", "movie:tt0111161"), [])
 
 
 class SeasonSortTests(TrackerTestCase):
@@ -124,6 +120,8 @@ class SeasonSortTests(TrackerTestCase):
         self.process()
         history = self.fake.calls_to("POST", "/sync/history")
         self.assertEqual(len(history), 1)
+        self.assertEqual(len(self.fake.history), 1)
+        self.assertEqual(self.fake.history[0]["episode"], 1)
         self.assertEqual(self.job_statuses(), ["done"])
 
 
@@ -195,7 +193,7 @@ class ConfigValidationTests(unittest.TestCase):
     def test_defaults(self):
         cfg = Config({})
         self.assertEqual(cfg.port, 8787)
-        self.assertEqual(cfg.worker_poll_seconds, 1)
+        self.assertEqual(cfg.worker_poll_seconds, 0.5)
         self.assertFalse(cfg.trakt_configured)
         self.assertTrue(Config({"TRAKT_CLIENT_ID": "x"}).trakt_configured)
 
@@ -207,26 +205,6 @@ class DeviceIntervalTests(TrackerTestCase):
         self.assertEqual(status, 200)
         pending = self.app.store.get_pending_device("sam")
         self.assertGreaterEqual(pending["interval_seconds"], 1)
-
-
-class HiddenSlugTests(TrackerTestCase):
-    def test_hidden_without_slug_refetches_identity(self):
-        self.connect_viewer("")
-        # Drop the slug: _hidden should re-fetch /users/me instead of deferring.
-        self.app.store.save_identity("", "arno", None)
-        event = {
-            "id": "d|1",
-            "event": "dropped",
-            "scope": "series",
-            "metaId": "tt0903747",
-            "ids": dict(SHOW_IDS),
-        }
-        status, _ = self.push(event, type_="series", path_id="tt0903747")
-        self.assertEqual(status, 204)
-        self.process()
-        hidden = self.fake.calls_to("POST", "/users/arno/hidden/progress_watched")
-        self.assertEqual(len(hidden), 1)
-        self.assertEqual(self.job_statuses(), ["done"])
 
 
 if __name__ == "__main__":
