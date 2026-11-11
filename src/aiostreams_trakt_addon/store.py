@@ -1,4 +1,4 @@
-"""Typed SQLite persistence for viewers, jobs, ledger, and pull cache."""
+"""Typed SQLite persistence for viewers, jobs, ledger, pull cache, and discovery."""
 
 from __future__ import annotations
 
@@ -70,6 +70,11 @@ CREATE TABLE IF NOT EXISTS pull_cache (
     version TEXT NOT NULL,
     blocks TEXT NOT NULL,
     updated_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS discovered_viewers (
+    viewer TEXT PRIMARY KEY,
+    first_seen INTEGER NOT NULL,
+    last_seen INTEGER NOT NULL
 );
 """
 
@@ -195,6 +200,25 @@ class LedgerRow:
 class PullCache:
     version: str
     blocks: JsonDict
+
+
+@dataclass(frozen=True)
+class DiscoveredViewer:
+    viewer: str
+    first_seen: int
+    last_seen: int
+    username: str | None
+    connected: bool
+
+    @classmethod
+    def from_row(cls, row: sqlite3.Row) -> DiscoveredViewer:
+        return cls(
+            viewer=str(row["viewer"]),
+            first_seen=_int_or_zero(row["first_seen"]),
+            last_seen=_int_or_zero(row["last_seen"]),
+            username=row["username"],
+            connected=bool(row["connected"]),
+        )
 
 
 def now_seconds() -> int:
@@ -435,3 +459,27 @@ class Store:
             "VALUES (?, ?, ?, ?)",
             (viewer, version, json.dumps(blocks), now_seconds()),
         )
+
+    def record_discovered_viewer(self, viewer: str) -> None:
+        now = now_seconds()
+        self._write(
+            "INSERT INTO discovered_viewers (viewer, first_seen, last_seen) VALUES (?, ?, ?) "
+            "ON CONFLICT(viewer) DO UPDATE SET last_seen = excluded.last_seen",
+            (viewer, now, now),
+        )
+
+    def discovered_viewers(self) -> list[DiscoveredViewer]:
+        rows = (
+            self._conn()
+            .execute(
+                "SELECT d.viewer AS viewer, d.first_seen AS first_seen, "
+                "d.last_seen AS last_seen, v.username AS username, "
+                "CASE WHEN v.access_token IS NOT NULL AND v.needs_reconnect = 0 "
+                "THEN 1 ELSE 0 END AS connected "
+                "FROM discovered_viewers d "
+                "LEFT JOIN viewers v ON v.viewer = d.viewer "
+                "ORDER BY d.last_seen DESC"
+            )
+            .fetchall()
+        )
+        return [DiscoveredViewer.from_row(r) for r in rows]
