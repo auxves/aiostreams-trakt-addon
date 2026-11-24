@@ -1327,7 +1327,7 @@ class EdgeCaseTests(TrackerTestCase):
     def test_scrobble_progress_clamps_at_100(self):
         event = self.base_event(
             id="s|clamp",
-            event="start",
+            event="stop",
             scope="episode",
             videoId="tt0903747:3:7",
             season=3,
@@ -1341,6 +1341,31 @@ class EdgeCaseTests(TrackerTestCase):
         self.process()
         self.assertEqual(len(self.fake.scrobbles), 1)
         self.assertEqual(self.fake.scrobbles[0]["body"]["progress"], 100.0)
+
+    def test_scrobble_start_and_pause_at_100_are_skipped(self):
+        cases = [
+            ("start-at-end", "start", 2820000),
+            ("pause-at-end", "pause", 2820000),
+            ("start-past-end", "start", 9999999),
+        ]
+        for label, name, position in cases:
+            with self.subTest(label=label):
+                event = self.base_event(
+                    id=f"s|skip-100-{label}",
+                    event=name,
+                    scope="episode",
+                    videoId="tt0903747:3:7",
+                    season=3,
+                    episode=7,
+                    metaId="tt0903747",
+                    ids=dict(SHOW_IDS),
+                    positionMs=position,
+                    durationMs=2820000,
+                )
+                self.push(event, type_="series", path_id="tt0903747:3:7")
+        self.process()
+        self.assertEqual(self.fake.scrobbles, [])
+        self.assertEqual(self.job_statuses(), ["done"] * 3)
 
     def test_scrobble_progress_clamps_at_one(self):
         cases = [
