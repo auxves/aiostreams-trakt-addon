@@ -1342,16 +1342,16 @@ class EdgeCaseTests(TrackerTestCase):
         self.assertEqual(len(self.fake.scrobbles), 1)
         self.assertEqual(self.fake.scrobbles[0]["body"]["progress"], 100.0)
 
-    def test_scrobble_start_and_pause_at_100_are_skipped(self):
+    def test_scrobble_pause_above_80_is_skipped(self):
         cases = [
-            ("start-at-end", "start", 2820000),
+            ("pause-85", "pause", 2397000),
             ("pause-at-end", "pause", 2820000),
-            ("start-past-end", "start", 9999999),
+            ("pause-past-end", "pause", 9999999),
         ]
         for label, name, position in cases:
             with self.subTest(label=label):
                 event = self.base_event(
-                    id=f"s|skip-100-{label}",
+                    id=f"s|skip-80-{label}",
                     event=name,
                     scope="episode",
                     videoId="tt0903747:3:7",
@@ -1366,6 +1366,62 @@ class EdgeCaseTests(TrackerTestCase):
         self.process()
         self.assertEqual(self.fake.scrobbles, [])
         self.assertEqual(self.job_statuses(), ["done"] * 3)
+
+    def test_scrobble_start_above_80_is_sent(self):
+        cases = [
+            ("start-85", "start", 2397000, 85.0),
+            ("start-at-end", "start", 2820000, 100.0),
+            ("start-past-end", "start", 9999999, 100.0),
+        ]
+        for label, name, position, _expected in cases:
+            with self.subTest(label=label):
+                event = self.base_event(
+                    id=f"s|send-start-{label}",
+                    event=name,
+                    scope="episode",
+                    videoId="tt0903747:3:7",
+                    season=3,
+                    episode=7,
+                    metaId="tt0903747",
+                    ids=dict(SHOW_IDS),
+                    positionMs=position,
+                    durationMs=2820000,
+                )
+                self.push(event, type_="series", path_id="tt0903747:3:7")
+        self.process()
+        self.assertEqual(len(self.fake.scrobbles), 3)
+        self.assertEqual(
+            [s["body"]["progress"] for s in self.fake.scrobbles],
+            [85.0, 100.0, 100.0],
+        )
+        self.assertEqual(self.job_statuses(), ["done"] * 3)
+
+    def test_scrobble_start_and_pause_below_80_are_sent(self):
+        cases = [
+            ("start-75", "start", 2115000, 75.0),
+            ("pause-75", "pause", 2115000, 75.0),
+        ]
+        for label, name, position, _expected in cases:
+            with self.subTest(label=label):
+                event = self.base_event(
+                    id=f"s|send-80-{label}",
+                    event=name,
+                    scope="episode",
+                    videoId="tt0903747:3:7",
+                    season=3,
+                    episode=7,
+                    metaId="tt0903747",
+                    ids=dict(SHOW_IDS),
+                    positionMs=position,
+                    durationMs=2820000,
+                )
+                self.push(event, type_="series", path_id="tt0903747:3:7")
+        self.process()
+        self.assertEqual(len(self.fake.scrobbles), 2)
+        self.assertEqual(
+            [s["body"]["progress"] for s in self.fake.scrobbles], [75.0, 75.0]
+        )
+        self.assertEqual(self.job_statuses(), ["done"] * 2)
 
     def test_scrobble_progress_clamps_at_one(self):
         cases = [
