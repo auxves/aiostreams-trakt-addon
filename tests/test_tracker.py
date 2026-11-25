@@ -1423,6 +1423,64 @@ class EdgeCaseTests(TrackerTestCase):
         )
         self.assertEqual(self.job_statuses(), ["done"] * 2)
 
+    def test_fake_scrobble_matches_live_trakt(self):
+        movie = {"movie": {"ids": dict(MOVIE_IDS)}}
+        status, body = http(
+            "POST",
+            f"{self.fake.base}/scrobble/pause",
+            {**movie, "progress": 85},
+        )
+        self.assertEqual(status, 422)
+        self.assertEqual(body, {"error": "progress_too_high"})
+        status, _ = http(
+            "POST",
+            f"{self.fake.base}/scrobble/pause",
+            {**movie, "progress": 79.9},
+        )
+        self.assertEqual(status, 201)
+        status, _ = http(
+            "POST",
+            f"{self.fake.base}/scrobble/start",
+            {**movie, "progress": 100},
+        )
+        self.assertEqual(status, 201)
+        status, _ = http(
+            "POST",
+            f"{self.fake.base}/scrobble/stop",
+            {**movie, "progress": 100},
+        )
+        self.assertEqual(status, 201)
+
+    def test_fake_write_adds_return_201(self):
+        status, body = http(
+            "POST",
+            f"{self.fake.base}/sync/history",
+            {"movies": [{"ids": dict(MOVIE_IDS), "watched_at": "2026-09-01T00:00:00Z"}]},
+        )
+        self.assertEqual(status, 201)
+        self.assertEqual(body["added"], {"movies": 1, "episodes": 0})
+        status, body = http(
+            "POST",
+            f"{self.fake.base}/sync/watchlist",
+            {"movies": [{"ids": dict(MOVIE_IDS)}]},
+        )
+        self.assertEqual(status, 201)
+        self.assertEqual(body["added"]["movies"], 1)
+        status, body = http(
+            "POST",
+            f"{self.fake.base}/sync/ratings",
+            {"movies": [{"ids": dict(MOVIE_IDS), "rating": 8}]},
+        )
+        self.assertEqual(status, 201)
+        self.assertEqual(body["added"]["movies"], 1)
+        status, body = http(
+            "POST",
+            f"{self.fake.base}/users/hidden/dropped",
+            {"shows": [{"ids": dict(SHOW_IDS)}]},
+        )
+        self.assertEqual(status, 201)
+        self.assertEqual(body["added"]["shows"], 1)
+
     def test_scrobble_progress_clamps_at_one(self):
         cases = [
             ("zero", {"positionMs": 0, "durationMs": 2820000}, 1),
