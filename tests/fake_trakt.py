@@ -461,14 +461,57 @@ class FakeTrakt:
             }, None
         match = re.fullmatch(r"/scrobble/(start|pause|stop)", path)
         if method == "POST" and match:
-            self.scrobbles.append({"action": match.group(1), "body": body})
-            return 200, {"action": match.group(1)}, None
+            action = match.group(1)
+            progress = body.get("progress") if isinstance(body, dict) else None
+            if (
+                action == "pause"
+                and isinstance(progress, (int, float))
+                and not isinstance(progress, bool)
+                and progress >= 80
+            ):
+                return 422, {"error": "progress_too_high"}, None
+            self.scrobbles.append({"action": action, "body": body})
+            payload: JsonDict = {
+                "id": 0,
+                "action": action,
+                "progress": progress,
+                "sharing": {},
+            }
+            if isinstance(body, dict):
+                if isinstance(body.get("movie"), dict):
+                    payload["movie"] = body["movie"]
+                elif isinstance(body.get("episode"), dict):
+                    payload["episode"] = body["episode"]
+                    if isinstance(body.get("show"), dict):
+                        payload["show"] = body["show"]
+            return 201, payload, None
         if method == "POST" and path == "/sync/history":
-            self._history_add(body or {})
-            return 200, {"added": {}}, None
+            added = self._history_add(body or {})
+            return 201, {
+                "added": added,
+                "updated": {"movies": 0, "episodes": 0},
+                "not_found": {
+                    "movies": [],
+                    "shows": [],
+                    "seasons": [],
+                    "episodes": [],
+                    "people": [],
+                    "users": [],
+                },
+            }, None
         if method == "POST" and path == "/sync/history/remove":
             deleted = self._history_remove(body or {})
-            return 200, {"deleted": deleted}, None
+            return 200, {
+                "deleted": deleted,
+                "not_found": {
+                    "movies": [],
+                    "shows": [],
+                    "seasons": [],
+                    "episodes": [],
+                    "people": [],
+                    "users": [],
+                },
+            }, None
         if method == "GET" and path == "/sync/history/episodes":
             entries = [
                 {
@@ -496,11 +539,38 @@ class FakeTrakt:
         if method == "GET" and match:
             return self._history_get(match.group(1), match.group(2), query)
         if method == "POST" and path == "/sync/watchlist":
-            self._watchlist_apply(body or {}, remove=False)
-            return 200, {}, None
+            added, existing = self._watchlist_apply(body or {}, remove=False)
+            return 201, {
+                "added": added,
+                "existing": existing,
+                "not_found": {
+                    "movies": [],
+                    "shows": [],
+                    "seasons": [],
+                    "episodes": [],
+                    "people": [],
+                },
+                "list": {
+                    "updated_at": self._now_iso(),
+                    "item_count": len(self.watchlist),
+                },
+            }, None
         if method == "POST" and path == "/sync/watchlist/remove":
-            self._watchlist_apply(body or {}, remove=True)
-            return 200, {}, None
+            deleted, _existing = self._watchlist_apply(body or {}, remove=True)
+            return 200, {
+                "deleted": deleted,
+                "not_found": {
+                    "movies": [],
+                    "shows": [],
+                    "seasons": [],
+                    "episodes": [],
+                    "people": [],
+                },
+                "list": {
+                    "updated_at": self._now_iso(),
+                    "item_count": len(self.watchlist),
+                },
+            }, None
         match = re.fullmatch(r"/sync/watchlist/(movies|shows)/([^/]+)/([^/]+)", path)
         if method == "GET" and match:
             kind = "movie" if match.group(1) == "movies" else "show"
@@ -516,11 +586,27 @@ class FakeTrakt:
             ]
             return self._paginate(entries, query)
         if method == "POST" and path == "/sync/ratings":
-            self._ratings_apply(body or {}, remove=False)
-            return 200, {}, None
+            added = self._ratings_apply(body or {}, remove=False)
+            return 201, {
+                "added": added,
+                "not_found": {
+                    "movies": [],
+                    "shows": [],
+                    "seasons": [],
+                    "episodes": [],
+                },
+            }, None
         if method == "POST" and path == "/sync/ratings/remove":
-            self._ratings_apply(body or {}, remove=True)
-            return 200, {}, None
+            deleted = self._ratings_apply(body or {}, remove=True)
+            return 200, {
+                "deleted": deleted,
+                "not_found": {
+                    "movies": [],
+                    "shows": [],
+                    "seasons": [],
+                    "episodes": [],
+                },
+            }, None
         match = re.fullmatch(r"/sync/ratings/(movies|shows|seasons|episodes)/(\d+)", path)
         if method == "GET" and match:
             return self._ratings_get(match.group(1), int(match.group(2)), query)
@@ -536,12 +622,32 @@ class FakeTrakt:
             return 200, self.activities, None
         match = re.fullmatch(r"/users/hidden/([^/]+)", path)
         if method == "POST" and match and match.group(1) in HIDDEN_SECTIONS:
-            self._hidden_apply(match.group(1), body or {}, remove=False)
-            return 200, {}, None
+            added = self._hidden_apply(match.group(1), body or {}, remove=False)
+            return 201, {
+                "added": added,
+                "not_found": {
+                    "movies": [],
+                    "shows": [],
+                    "seasons": [],
+                    "episodes": [],
+                    "people": [],
+                    "users": [],
+                },
+            }, None
         match = re.fullmatch(r"/users/hidden/([^/]+)/remove", path)
         if method == "POST" and match and match.group(1) in HIDDEN_SECTIONS:
-            self._hidden_apply(match.group(1), body or {}, remove=True)
-            return 200, {}, None
+            deleted = self._hidden_apply(match.group(1), body or {}, remove=True)
+            return 200, {
+                "deleted": deleted,
+                "not_found": {
+                    "movies": [],
+                    "shows": [],
+                    "seasons": [],
+                    "episodes": [],
+                    "people": [],
+                    "users": [],
+                },
+            }, None
         match = re.fullmatch(r"/users/hidden/(progress_watched|dropped)", path)
         if method == "GET" and match:
             entries = [
@@ -551,9 +657,11 @@ class FakeTrakt:
             return self._paginate(entries, query)
         return 404, {"error": "no route"}, None
 
-    def _history_add(self, body: JsonDict) -> None:
+    def _history_add(self, body: JsonDict) -> JsonDict:
+        added = {"movies": 0, "episodes": 0}
         for movie in body.get("movies") or []:
             self.seed_history_movie(movie.get("ids") or {}, _unix(movie.get("watched_at")))
+            added["movies"] += 1
         for show in body.get("shows") or []:
             for season in show.get("seasons") or []:
                 for episode in season.get("episodes") or []:
@@ -563,6 +671,7 @@ class FakeTrakt:
                         episode.get("number"),
                         _unix(episode.get("watched_at")),
                     )
+                    added["episodes"] += 1
         for season in body.get("seasons") or []:
             self._entry_id += 1
             self.history.append(
@@ -587,15 +696,21 @@ class FakeTrakt:
                     "watched_at": _unix(episode.get("watched_at")),
                 }
             )
+            added["episodes"] += 1
         self._touch("movies.watched_at", "episodes.watched_at", "shows.watched_at")
+        return added
 
     def _history_remove(self, body: JsonDict) -> JsonDict:
-        deleted = 0
+        deleted = {"movies": 0, "episodes": 0}
         entry_ids = set(body.get("ids") or [])
         if entry_ids:
-            before = len(self.history)
+            removed = [e for e in self.history if e["entry_id"] in entry_ids]
+            for e in removed:
+                if e["kind"] == "movie":
+                    deleted["movies"] += 1
+                elif e["kind"] == "episode":
+                    deleted["episodes"] += 1
             self.history = [e for e in self.history if e["entry_id"] not in entry_ids]
-            deleted += before - len(self.history)
         targets: list[tuple[str, str, Any, Any, int]] = []
         for movie in body.get("movies") or []:
             targets.append(
@@ -626,10 +741,14 @@ class FakeTrakt:
                     and e["watched_at"] == watched_at
                 )
             ]
-            deleted += before - len(self.history)
-        if deleted:
+            removed_count = before - len(self.history)
+            if kind == "movie":
+                deleted["movies"] += removed_count
+            else:
+                deleted["episodes"] += removed_count
+        if deleted["movies"] or deleted["episodes"]:
             self._touch("movies.watched_at", "episodes.watched_at")
-        return {"movies": deleted, "episodes": deleted}
+        return deleted
 
     def _history_get(
         self, type_: str, raw_id: str, query: JsonDict
@@ -661,30 +780,46 @@ class FakeTrakt:
             entries.append(entry)
         return self._paginate(entries, query)
 
-    def _watchlist_apply(self, body: JsonDict, remove: bool) -> None:
+    def _watchlist_apply(
+        self, body: JsonDict, remove: bool
+    ) -> tuple[JsonDict, JsonDict]:
+        changed = {"movies": 0, "shows": 0, "seasons": 0, "episodes": 0}
+        existing = {"movies": 0, "shows": 0, "seasons": 0, "episodes": 0}
         for kind, key in (("movie", "movies"), ("show", "shows")):
             for item in body.get(key) or []:
                 target = ids_key(item.get("ids"))
+                present = any(
+                    e["kind"] == kind and ids_key(e["ids"]) == target for e in self.watchlist
+                )
                 if remove:
+                    if present:
+                        changed[key] += 1
                     self.watchlist = [
                         e
                         for e in self.watchlist
                         if not (e["kind"] == kind and ids_key(e["ids"]) == target)
                     ]
-                elif not any(
-                    e["kind"] == kind and ids_key(e["ids"]) == target for e in self.watchlist
-                ):
+                elif present:
+                    existing[key] += 1
+                else:
                     self.watchlist.append(
                         {"kind": kind, "ids": dict(item.get("ids") or {}), "listed_at": int(time.time())}
                     )
+                    changed[key] += 1
         self._touch("watchlist.updated_at")
+        return changed, existing
 
-    def _ratings_apply(self, body: JsonDict, remove: bool) -> None:
+    def _ratings_apply(self, body: JsonDict, remove: bool) -> JsonDict:
+        changed = {"movies": 0, "shows": 0, "seasons": 0, "episodes": 0}
+
         def put(kind: str, ids: JsonDict, season: Any, episode: Any, entry: JsonDict) -> None:
             key = (kind, ids_key(ids), season, episode)
             if remove:
-                self.ratings.pop(key, None)
+                if key in self.ratings:
+                    self.ratings.pop(key, None)
+                    changed[{"movie": "movies", "show": "shows", "season": "seasons", "episode": "episodes"}[kind]] += 1
             else:
+                is_new = key not in self.ratings
                 self.ratings[key] = {
                     "kind": kind,
                     "ids": dict(ids),
@@ -693,6 +828,8 @@ class FakeTrakt:
                     "rating": entry.get("rating"),
                     "rated_at": _unix(entry.get("rated_at")),
                 }
+                if is_new:
+                    changed[{"movie": "movies", "show": "shows", "season": "seasons", "episode": "episodes"}[kind]] += 1
 
         for movie in body.get("movies") or []:
             put("movie", movie.get("ids") or {}, None, None, movie)
@@ -710,6 +847,7 @@ class FakeTrakt:
         for episode in body.get("episodes") or []:
             put("episode", episode.get("ids") or {}, None, None, episode)
         self._touch("movies.rated_at", "shows.rated_at", "seasons.rated_at", "episodes.rated_at")
+        return changed
 
     def _ratings_get(
         self, type_: str, rating: int | None, query: JsonDict
@@ -778,16 +916,22 @@ class FakeTrakt:
             )
         return out
 
-    def _hidden_apply(self, section: str, body: JsonDict, remove: bool) -> None:
+    def _hidden_apply(self, section: str, body: JsonDict, remove: bool) -> JsonDict:
+        changed = {"movies": 0, "shows": 0, "seasons": 0, "users": 0}
         entries = self.hidden[section]
         for key in ("movies", "shows"):
             for item in body.get(key) or []:
                 target = ids_key(item.get("ids"))
+                present = any(ids_key(e["ids"]) == target for e in entries)
                 if remove:
+                    if present:
+                        changed[key] += 1
                     entries[:] = [e for e in entries if ids_key(e["ids"]) != target]
-                elif not any(ids_key(e["ids"]) == target for e in entries):
+                elif not present:
                     entries.append({"ids": dict(item.get("ids") or {}), "hidden_at": int(time.time())})
+                    changed[key] += 1
         if section == "dropped":
             self._touch("shows.dropped_at", "shows.hidden_at")
         else:
             self._touch("shows.hidden_at", "movies.hidden_at")
+        return changed
