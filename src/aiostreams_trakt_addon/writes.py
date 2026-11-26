@@ -14,11 +14,22 @@ from .trakt import TraktClient
 
 log = logging.getLogger("aiostreams_trakt_addon")
 
+DUPLICATE_PLAY_WINDOW_SECONDS = 86400
+
 
 class TraktWrites:
     def __init__(self, store: Store, client: TraktClient) -> None:
         self._store = store
         self._client = client
+
+    def _recently_played(self, viewer: str, item_key: str, at: int) -> bool:
+        for row in self._store.ledger_rows(viewer, item_key):
+            if (
+                row.watched_at is not None
+                and at - DUPLICATE_PLAY_WINDOW_SECONDS < row.watched_at <= at
+            ):
+                return True
+        return False
 
     def scrobble(self, viewer: str, event: Event, action: str) -> None:
         duration = event.duration_ms
@@ -53,9 +64,13 @@ class TraktWrites:
         at = event.at if event.at is not None else now_seconds()
         watched_at = mapping.unix_to_iso(at)
         if event.scope == "movie":
+            item_key = f"movie:{base}"
+            if self._recently_played(viewer, item_key, at):
+                log.info("skipping duplicate play for %s: already played within 24h", item_key)
+                return
             body: JsonDict = {"movies": [{"ids": event.ids.trakt, "watched_at": watched_at}]}
             self._client.call(viewer, "POST", "/sync/history", body)
-            self._store.add_ledger(viewer, f"movie:{base}", base, "movie", None, None, at)
+            self._store.add_ledger(viewer, item_key, base, "movie", None, None, at)
             return
         seasons: dict[int, list[JsonDict]] = {}
         written: list[Target] = []
@@ -64,6 +79,10 @@ class TraktWrites:
             episode = target.episode
             if season is None or episode is None:
                 log.info("skipping history write for unnumbered video %s", target.video_id)
+                continue
+            item_key = f"episode:{base}:{season}:{episode}"
+            if self._recently_played(viewer, item_key, at):
+                log.info("skipping duplicate play for %s: already played within 24h", item_key)
                 continue
             seasons.setdefault(season, []).append({"number": episode, "watched_at": watched_at})
             written.append(target)

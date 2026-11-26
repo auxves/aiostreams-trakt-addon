@@ -1110,7 +1110,7 @@ class FailureTests(TrackerTestCase):
     def test_outage_then_recovery_drains_backlog_in_order(self):
         self.fake.fail_paths.add("/sync/history")
         for n in range(3):
-            self.push_played_movie(event_id=f"outage|{n}", at=AT + n * 100)
+            self.push_played_movie(event_id=f"outage|{n}", at=AT + n * 86401)
         self.process()
         self.assertEqual(self.job_statuses(), ["pending"] * 3)
         self.fake.fail_paths.discard("/sync/history")
@@ -1118,7 +1118,7 @@ class FailureTests(TrackerTestCase):
         self.process()
         self.assertEqual(self.job_statuses(), ["done"] * 3)
         stamps = [e["watched_at"] for e in self.fake.history]
-        self.assertEqual(stamps, [AT, AT + 100, AT + 200])
+        self.assertEqual(stamps, [AT, AT + 86401, AT + 172802])
 
     def test_refresh_500_is_transient_not_reconnect(self):
         self.app.store.save_tokens("", "at1", "rt1", int(time.time()) - 10)
@@ -1187,7 +1187,7 @@ class ConcurrencyTests(TrackerTestCase):
             viewer = viewers[index]
             for n in range(10):
                 status, _ = self.push(
-                    self.played_movie(event_id=f"{viewer}|{n}"),
+                    self.played_movie(event_id=f"{viewer}|{n}", at=AT + n * 86401),
                     viewer=viewer,
                     type_="movie",
                     path_id="tt0111161",
@@ -1206,7 +1206,7 @@ class ConcurrencyTests(TrackerTestCase):
         self.connect_viewer("")
         for n in range(5):
             self.push(
-                self.played_movie(event_id=f"restart|{n}"),
+                self.played_movie(event_id=f"restart|{n}", at=AT + n * 86401),
                 type_="movie",
                 path_id="tt0111161",
             )
@@ -1243,7 +1243,10 @@ class ConcurrencyTests(TrackerTestCase):
         def push_batch(index):
             for n in range(25):
                 status, _ = self.push(
-                    self.played_movie(event_id=f"drain|{index}|{n}"),
+                    self.played_movie(
+                        event_id=f"drain|{index}|{n}",
+                        at=AT + (index * 25 + n) * 86401,
+                    ),
                     type_="movie",
                     path_id="tt0111161",
                 )
@@ -1421,6 +1424,62 @@ class EdgeCaseTests(TrackerTestCase):
         self.assertEqual(
             [s["body"]["progress"] for s in self.fake.scrobbles], [75.0, 75.0]
         )
+        self.assertEqual(self.job_statuses(), ["done"] * 2)
+
+    def test_second_play_within_24h_is_skipped(self):
+        self.connect_viewer("")
+        played = {
+            "id": "e|tt0903747:3:7|played|1757441718000",
+            "event": "played",
+            "scope": "episode",
+            "at": AT,
+            "metaId": "tt0903747",
+            "videoId": "tt0903747:3:7",
+            "season": 3,
+            "episode": 7,
+            "ids": dict(SHOW_IDS),
+        }
+        self.push(played)
+        self.process()
+        self.assertEqual(len(self.fake.calls_to("POST", "/sync/history")), 1)
+        again = dict(played)
+        again["id"] = "e|tt0903747:3:7|played|1757445318000"
+        again["at"] = AT + 3600
+        with capture_logs() as logs:
+            self.push(again)
+            self.process()
+        self.assertEqual(len(self.fake.calls_to("POST", "/sync/history")), 1)
+        self.assertEqual(len(self.fake.history), 1)
+        self.assertEqual(len(self.app.store.ledger_rows("", "episode:tt0903747:3:7")), 1)
+        self.assertEqual(
+            logs.messages(prefix="skipping duplicate play for episode:tt0903747:3:7"),
+            ["skipping duplicate play for episode:tt0903747:3:7: already played within 24h"],
+        )
+        self.assertEqual(self.job_statuses(), ["done"] * 2)
+
+    def test_play_after_24h_is_sent(self):
+        self.connect_viewer("")
+        played = {
+            "id": "e|tt0903747:3:7|played|1757441718000",
+            "event": "played",
+            "scope": "episode",
+            "at": AT,
+            "metaId": "tt0903747",
+            "videoId": "tt0903747:3:7",
+            "season": 3,
+            "episode": 7,
+            "ids": dict(SHOW_IDS),
+        }
+        self.push(played)
+        self.process()
+        again = dict(played)
+        again["id"] = "e|tt0903747:3:7|played|1757528119000"
+        again["at"] = AT + 86401
+        self.push(again)
+        self.process()
+        self.assertEqual(len(self.fake.calls_to("POST", "/sync/history")), 2)
+        self.assertEqual(len(self.fake.history), 2)
+        self.assertEqual(len(self.app.store.ledger_rows("", "episode:tt0903747:3:7")), 2)
         self.assertEqual(self.job_statuses(), ["done"] * 2)
 
     def test_fake_scrobble_matches_live_trakt(self):
