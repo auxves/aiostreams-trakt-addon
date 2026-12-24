@@ -50,6 +50,9 @@ class App:
         cleared = self.store.dismiss_dead_jobs()
         if cleared:
             log.info("dead jobs cleared on startup count=%d", cleared)
+        pruned = self.store.prune_done_jobs(now_seconds() - 7 * 86400)
+        if pruned:
+            log.info("done jobs pruned on startup count=%d", pruned)
         self.client = TraktClient(config, self.store)
         self.writes = TraktWrites(self.store, self.client)
         self.push = PushService(self.store, self.writes)
@@ -272,6 +275,7 @@ def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
         server_version = "AIOStreamsTraktAddon/1.0"
+        timeout = 30
 
         def log_message(self, format: str, *args: Any) -> None:
             try:
@@ -316,7 +320,28 @@ def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
             except (BrokenPipeError, ConnectionResetError):
                 log.debug("client disconnected during response")
 
-        def _read_json(self) -> JsonDict:
+        def _read_body(self) -> bytes:
+            if "chunked" in (self.headers.get("Transfer-Encoding") or "").lower():
+                chunks: list[bytes] = []
+                total = 0
+                while True:
+                    size_line = self.rfile.readline(8192).strip().split(b";", 1)[0]
+                    try:
+                        size = int(size_line, 16)
+                    except ValueError:
+                        raise ValueError("invalid chunk size") from None
+                    if size < 0:
+                        raise ValueError("invalid chunk size")
+                    if size == 0:
+                        while self.rfile.readline(8192) not in (b"\r\n", b"\n", b""):
+                            pass
+                        break
+                    total += size
+                    if total > MAX_BODY_BYTES:
+                        raise ValueError("body too large")
+                    chunks.append(self.rfile.read(size))
+                    self.rfile.readline(8192)
+                return b"".join(chunks)
             raw_length = self.headers.get("Content-Length") or "0"
             try:
                 length = int(raw_length)
@@ -326,7 +351,10 @@ def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
                 raise ValueError("invalid Content-Length")
             if length > MAX_BODY_BYTES:
                 raise ValueError("body too large")
-            raw = self.rfile.read(length) if length else b""
+            return self.rfile.read(length) if length else b""
+
+        def _read_json(self) -> JsonDict:
+            raw = self._read_body()
             if not raw:
                 return {}
             try:
@@ -464,8 +492,12 @@ def run(config: Config) -> None:
         raise SystemExit(
             f"cannot open the addon database in DATA_DIR {config.data_dir!r}: {err}"
         ) from None
+    try:
+        server = ThreadingHTTPServer(("0.0.0.0", config.port), make_handler(app))
+    except OSError as err:
+        app.close()
+        raise SystemExit(f"cannot listen on port {config.port}: {err}") from None
     app.start_worker()
-    server = ThreadingHTTPServer(("0.0.0.0", config.port), make_handler(app))
     # Idle keep-alive connections would otherwise pin handler threads and block exit.
     server.daemon_threads = True
     log.info(

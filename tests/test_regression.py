@@ -13,6 +13,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 from aiostreams_trakt_addon.config import Config, ConfigError
 from aiostreams_trakt_addon.mapping import (
     Ids,
+    as_float,
     iso_to_unix,
     parse_retry_after,
 )
@@ -207,7 +208,13 @@ class PushValidationTests(TrackerTestCase):
 
 @pytest.mark.parametrize(
     "env",
-    [{"PORT": "abc"}, {"PORT": "99999"}, {"WORKER_POLL_SECONDS": "-1"}],
+    [
+        {"PORT": "abc"},
+        {"PORT": "99999"},
+        {"WORKER_POLL_SECONDS": "-1"},
+        {"WORKER_POLL_SECONDS": "nan"},
+        {"WORKER_POLL_SECONDS": "inf"},
+    ],
 )
 def test_config_rejects_bad_values(env):
     with pytest.raises(ConfigError):
@@ -229,3 +236,61 @@ class DeviceIntervalTests(TrackerTestCase):
         self.assertEqual(status, 200)
         pending = self.app.store.get_pending_device("sam")
         self.assertGreaterEqual(pending.interval_seconds, 1)
+
+
+@pytest.mark.parametrize("value", ["nan", "inf", "-inf", float("nan"), float("inf")])
+def test_as_float_rejects_non_finite(value):
+    assert as_float(value) is None
+
+
+class ChunkedBodyTests(TrackerTestCase):
+    def test_chunked_push_body_is_read(self):
+        import json as json_module
+        import socket
+
+        self.connect_viewer("")
+        body = json_module.dumps(
+            {
+                "id": "chunked|1",
+                "event": "played",
+                "scope": "movie",
+                "at": AT,
+                "metaId": "tt0111161",
+                "ids": dict(MOVIE_IDS),
+            }
+        ).encode()
+        request = (
+            b"POST /testkey/watch_state/push/movie/tt0111161.json HTTP/1.1\r\n"
+            b"Host: 127.0.0.1\r\n"
+            b"Content-Type: application/json\r\n"
+            b"Transfer-Encoding: chunked\r\n"
+            b"Connection: close\r\n"
+            b"\r\n"
+        )
+        request += b"%x\r\n%s\r\n0\r\n\r\n" % (len(body), body)
+        with socket.create_connection(("127.0.0.1", self.port), timeout=10) as sock:
+            sock.sendall(request)
+            response = sock.recv(4096)
+        assert response.startswith(b"HTTP/1.1 204")
+        self.process()
+        self.assertEqual(len(self.fake.history), 1)
+
+
+class DoneJobPruneTests(TrackerTestCase):
+    def test_old_done_jobs_are_pruned_on_startup(self):
+        self.connect_viewer("")
+        self.push(self.played_movie(), type_="movie", path_id="tt0111161")
+        self.process()
+        self.assertEqual(self.job_statuses(), ["done"])
+        conn = self.app.store._conn()
+        conn.execute("UPDATE jobs SET created_at = created_at - ?", (8 * 86400,))
+        conn.commit()
+        pruned = self.app.store.prune_done_jobs(int(time.time()) - 7 * 86400)
+        self.assertEqual(pruned, 1)
+        self.assertEqual(self.job_statuses(), [])
+
+
+class PullCacheShapeTests(TrackerTestCase):
+    def test_non_object_pull_cache_is_ignored(self):
+        self.app.store.save_pull_cache("", "v1", ["not", "a", "dict"])
+        self.assertIsNone(self.app.store.get_pull_cache(""))

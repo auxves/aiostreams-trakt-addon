@@ -22,13 +22,20 @@ Unmarking a title as watched removes only the plays this addon recorded. A Trakt
 
 ## Install
 
-1. Set the environment (below) and start the addon:
+Clone this repository first. The addon serves plain HTTP on its port. If AIOStreams reaches it over a network, put it behind your usual HTTPS reverse proxy and use that address in the URLs below.
+
+1. Edit `docker-compose.yml`: replace the `INSTALL_KEY` and `TRAKT_CLIENT_ID` placeholder values with your own. Then start the addon:
 
    ```
    docker compose up -d
    ```
 
-   Without Docker, install with uv (see Development) and run `uv run aiostreams-trakt-addon`.
+   Without Docker, set the environment variables below, then run:
+
+   ```
+   uv sync --no-dev
+   uv run aiostreams-trakt-addon
+   ```
 
 2. Add the addon to AIOStreams with this manifest URL:
 
@@ -54,11 +61,11 @@ Unmarking a title as watched removes only the plays this addon recorded. A Trakt
 | `TRAKT_API_BASE`      | no       | `https://api.trakt.tv` | Trakt API base URL override.                                       |
 | `DATA_DIR`            | no       | `./data`               | Where the addon keeps its data. Point it at a persistent volume.   |
 | `PORT`                | no       | `8787`                 | Listen port.                                                       |
-| `WORKER_POLL_SECONDS` | no       | `0.5`                  | Seconds between background worker passes.                          |
+| `WORKER_POLL_SECONDS` | no       | `0.5`                  | Seconds between background worker passes, capped at 0.5.           |
 
 ## Backup
 
-All state lives in one file, `$DATA_DIR/tracker.sqlite3`. Stop the addon, copy the file, start it again.
+All state lives in one file, `$DATA_DIR/tracker.sqlite3`. Stop the addon, copy the file, start it again. The file holds each viewer's Trakt tokens, so keep the copy private.
 
 ## Troubleshooting
 
