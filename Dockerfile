@@ -30,8 +30,11 @@ ENV PATH="/app/.venv/bin:$PATH"
 
 WORKDIR /app
 
-RUN groupadd --system addon \
-    && useradd --system --gid addon --home-dir /app addon \
+ARG APP_UID=10001
+ARG APP_GID=10001
+
+RUN groupadd --gid ${APP_GID} addon \
+    && useradd --uid ${APP_UID} --gid addon --home-dir /app --shell /usr/sbin/nologin addon \
     && mkdir -p /data \
     && chown -R addon:addon /app /data
 
