@@ -27,6 +27,7 @@ COPY --from=builder /python /python
 COPY --from=builder /app /app
 
 ENV PATH="/app/.venv/bin:$PATH"
+ENV DATA_DIR=/data
 
 WORKDIR /app
 
@@ -35,8 +36,8 @@ ARG APP_GID=10001
 
 RUN groupadd --gid ${APP_GID} addon \
     && useradd --uid ${APP_UID} --gid addon --home-dir /app --shell /usr/sbin/nologin addon \
-    && mkdir -p /data \
-    && chown -R addon:addon /app /data
+    && mkdir -p ${DATA_DIR} \
+    && chown -R addon:addon /app ${DATA_DIR}
 
 USER addon
 
