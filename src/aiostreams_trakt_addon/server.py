@@ -223,11 +223,11 @@ class App:
         }, None
 
     def connect_status(self, viewer: str) -> JsonDict:
-        row = self.store.get_viewer(viewer)
-        if row and row.access_token and not row.needs_reconnect:
-            return {"status": "connected", "username": row.username}
         pending = self.store.get_pending_device(viewer)
         if pending is None:
+            row = self.store.get_viewer(viewer)
+            if row and row.access_token and not row.needs_reconnect:
+                return {"status": "connected", "username": row.username}
             return {"status": "expired"}
         if pending.expires_at <= now_seconds():
             self.store.clear_pending_device(viewer)
