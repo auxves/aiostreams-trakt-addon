@@ -10,7 +10,7 @@ import pytest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
-from aiostreams_trakt_addon.config import Config, ConfigError
+from aiostreams_trakt_addon.config import DEFAULT_TRAKT_CLIENT_ID, Config, ConfigError
 from aiostreams_trakt_addon.mapping import (
     Ids,
     as_float,
@@ -225,8 +225,10 @@ def test_config_defaults():
     cfg = Config.from_env({})
     assert cfg.port == 8787
     assert cfg.worker_poll_seconds == 0.5
-    assert not cfg.trakt_configured
-    assert Config.from_env({"TRAKT_CLIENT_ID": "x"}).trakt_configured
+    assert cfg.trakt_client_id == DEFAULT_TRAKT_CLIENT_ID
+    assert cfg.trakt_configured
+    assert Config.from_env({"TRAKT_CLIENT_ID": ""}).trakt_client_id == DEFAULT_TRAKT_CLIENT_ID
+    assert Config.from_env({"TRAKT_CLIENT_ID": "x"}).trakt_client_id == "x"
 
 
 class DeviceIntervalTests(TrackerTestCase):

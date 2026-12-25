@@ -7,6 +7,8 @@ import os
 from collections.abc import Mapping
 from dataclasses import dataclass
 
+DEFAULT_TRAKT_CLIENT_ID = "cZjxEWKOw-Tr9Us5AAj-e7AkJN8uysJ2ktBne0sVnb8"
+
 
 class ConfigError(ValueError):
     """Raised when an environment variable fails validation."""
@@ -49,7 +51,7 @@ class Config:
         env: Mapping[str, str] = os.environ if environ is None else environ
         return cls(
             install_key=env.get("INSTALL_KEY", ""),
-            trakt_client_id=env.get("TRAKT_CLIENT_ID", ""),
+            trakt_client_id=env.get("TRAKT_CLIENT_ID") or DEFAULT_TRAKT_CLIENT_ID,
             trakt_client_secret=env.get("TRAKT_CLIENT_SECRET", ""),
             trakt_api_base=env.get("TRAKT_API_BASE", "https://api.trakt.tv").rstrip("/"),
             data_dir=env.get("DATA_DIR", "./data"),

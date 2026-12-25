@@ -4,8 +4,8 @@ services:
     environment:
       # Required: long random string guarding every addon URL.
       INSTALL_KEY: "replace-with-a-long-random-string"
-      # Required: your Trakt API app's client id.
-      TRAKT_CLIENT_ID: "replace-with-your-trakt-client-id"
+      # Optional: your own Trakt API app's client id. A built-in app is used otherwise.
+      # TRAKT_CLIENT_ID: "your-trakt-client-id"
       # Optional: only for Trakt apps that were issued a client secret.
       # TRAKT_CLIENT_SECRET: ""
       # Optional: Trakt API base URL override (proxies, testing).
