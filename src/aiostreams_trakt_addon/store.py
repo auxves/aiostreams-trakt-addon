@@ -468,6 +468,19 @@ class Store:
             (now_seconds(), viewer),
         )
 
+    def disconnect_viewer(self, viewer: str) -> bool:
+        if self.get_viewer(viewer) is None:
+            return False
+        self._write(
+            "UPDATE viewers SET access_token = NULL, refresh_token = NULL, "
+            "username = NULL, slug = NULL, expires_at = 0, needs_reconnect = 0 "
+            "WHERE viewer = ?",
+            (viewer,),
+        )
+        self.clear_pending_device(viewer)
+        log.info("viewer disconnected viewer=%s", viewer)
+        return True
+
     def clear_pending_device(self, viewer: str) -> None:
         self._write("DELETE FROM pending_devices WHERE viewer = ?", (viewer,))
 

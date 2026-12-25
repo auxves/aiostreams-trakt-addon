@@ -714,6 +714,56 @@ class ConnectTests(TrackerTestCase):
         self.assertEqual(body["status"], "connected")
         self.assertEqual(body["username"], "testuser")
 
+    def test_disconnect_clears_tokens_identity_and_pending(self):
+        self.connect_viewer("sam")
+        self.app.store.mark_needs_reconnect("sam")
+        http("POST", f"{self.base}/connect/start", {"viewer": "sam"})
+        self.assertIsNotNone(self.app.store.get_pending_device("sam"))
+        status, body = http(
+            "POST", f"{self.base}/connect/disconnect", {"viewer": "sam"}
+        )
+        self.assertEqual(status, 200)
+        row = self.app.store.get_viewer("sam")
+        self.assertIsNotNone(row)
+        self.assertIsNone(row.access_token)
+        self.assertIsNone(row.refresh_token)
+        self.assertIsNone(row.username)
+        self.assertIsNone(row.slug)
+        self.assertFalse(row.needs_reconnect)
+        self.assertIsNone(self.app.store.get_pending_device("sam"))
+        _status, body = http("GET", f"{self.base}/connect/status?viewer=sam")
+        self.assertEqual(body["status"], "expired")
+
+    def test_disconnect_unknown_viewer_is_a_clean_error(self):
+        status, body = http(
+            "POST", f"{self.base}/connect/disconnect", {"viewer": "nobody"}
+        )
+        self.assertEqual(status, 404)
+        self.assertEqual(body, {"error": "unknown viewer"})
+
+    def test_reconnect_after_disconnect(self):
+        self.connect_viewer("sam")
+        http("POST", f"{self.base}/connect/disconnect", {"viewer": "sam"})
+        status, body = http("POST", f"{self.base}/connect/start", {"viewer": "sam"})
+        self.assertEqual(status, 200)
+        self.fake.device_approved = True
+        self.app.store._write(
+            "UPDATE pending_devices SET last_poll_at = 0 WHERE viewer = ?", ("sam",)
+        )
+        _status, body = http("GET", f"{self.base}/connect/status?viewer=sam")
+        self.assertEqual(body["status"], "connected")
+
+    def test_configure_page_carries_disconnect_confirmation(self):
+        conn = HTTPConnection("127.0.0.1", self.port, timeout=10)
+        conn.request("GET", "/testkey/configure")
+        page = conn.getresponse().read().decode("utf-8")
+        conn.close()
+        self.assertIn("at-confirm", page)
+        self.assertNotIn("at-dialog-backdrop", page)
+        self.assertIn("at-disconnect-x", page)
+        self.assertIn('fetch("connect/disconnect"', page)
+        self.assertIn("prefers-reduced-motion", page)
+
     def test_device_flow_and_refresh_without_client_secret(self):
         app = self.make_app(
             {
