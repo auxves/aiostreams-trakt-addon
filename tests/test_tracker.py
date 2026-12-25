@@ -761,6 +761,7 @@ class ConnectTests(TrackerTestCase):
         self.assertIn("at-confirm", page)
         self.assertIn("function buildConfirm(entry)", page)
         self.assertNotIn("Object.assign", page)
+        self.assertIn("entry.connected || entry.needsReconnect", page)
         self.assertNotIn("at-dialog-backdrop", page)
         self.assertIn("at-disconnect-x", page)
         self.assertIn('fetch("connect/disconnect"', page)

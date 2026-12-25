@@ -682,7 +682,7 @@
         sub.textContent = entry.sub;
         main.append(name, sub);
         row.append(main, makePill(entry));
-        if (entry.connected) {
+        if (entry.connected || entry.needsReconnect) {
           const x = document.createElement("button");
           x.type = "button";
           x.className = "at-disconnect-x";
