@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import os
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -26,8 +27,8 @@ def _parse_poll_seconds(raw: str) -> float:
         seconds = float(raw)
     except ValueError:
         raise ConfigError(f"WORKER_POLL_SECONDS must be a number, got {raw!r}") from None
-    if seconds < 0:
-        raise ConfigError(f"WORKER_POLL_SECONDS must be >= 0, got {seconds}")
+    if not math.isfinite(seconds) or seconds < 0:
+        raise ConfigError(f"WORKER_POLL_SECONDS must be a finite number >= 0, got {seconds}")
     return seconds
 
 

@@ -1,7 +1,6 @@
 services:
   aiostreams-trakt-addon:
-    image: aiostreams-trakt-addon:latest
-    build: .
+    image: ghcr.io/auxves/aiostreams-trakt-addon:latest
     environment:
       # Required: long random string guarding every addon URL.
       INSTALL_KEY: "replace-with-a-long-random-string"

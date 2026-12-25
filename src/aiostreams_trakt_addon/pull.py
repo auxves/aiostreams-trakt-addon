@@ -8,6 +8,7 @@ import logging
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
+from urllib.parse import quote
 
 from . import mapping
 from .config import Config
@@ -243,16 +244,18 @@ class PullService:
 
     def _pull_ratings(self, viewer: str) -> list[JsonDict] | None:
         row = self._store.get_viewer(viewer)
-        username = row.username if row else None
+        username = (row.slug or row.username) if row else None
         if not username:
             try:
-                username, slug = self._client.identity(viewer)
+                name, slug = self._client.identity(viewer)
             except (TraktError, NeedsReconnect):
                 return None
-            if username:
-                self._store.save_identity(viewer, username, slug)
+            if name:
+                self._store.save_identity(viewer, name, slug)
+            username = slug or name
         if not username:
             return None
+        username = quote(username, safe="")
         try:
             with ThreadPoolExecutor(max_workers=8) as pool:
                 movies_future = pool.submit(

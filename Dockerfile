@@ -19,21 +19,21 @@ RUN uv sync --no-dev --locked
 
 FROM debian:bookworm-slim
 
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates \
-    && rm -rf /var/lib/apt/lists/*
-
 COPY --from=builder /python /python
 COPY --from=builder /app /app
 
 ENV PATH="/app/.venv/bin:$PATH"
+ENV DATA_DIR=/data
 
 WORKDIR /app
 
-RUN groupadd --system addon \
-    && useradd --system --gid addon --home-dir /app addon \
-    && mkdir -p /data \
-    && chown -R addon:addon /app /data
+ARG APP_UID=10001
+ARG APP_GID=10001
+
+RUN groupadd --gid ${APP_GID} addon \
+    && useradd --uid ${APP_UID} --gid addon --home-dir /app --shell /usr/sbin/nologin addon \
+    && mkdir -p ${DATA_DIR} \
+    && chown -R addon:addon /app ${DATA_DIR}
 
 USER addon
 

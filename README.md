@@ -1,74 +1,100 @@
 # Trakt Addon for AIOStreams
 
-Keeps AIOStreams and Trakt in sync. Plays scrobble as you watch, finished titles enter your watched history, favourites become your Trakt watchlist, and ratings carry over. Trakt sends your history, resume points, watchlist, and ratings back, so AIOStreams and Jellyfin agree on what you have seen.
+A [Trakt](https://trakt.tv) addon for [AIOStreams](https://github.com/Viren070/AIOStreams). It scrobbles what you play and syncs watched history, watchlist and ratings in both directions, so AIOStreams and Trakt agree on what you've seen.
 
 ## What syncs
 
-- Playback: start, pause, and stop, with position.
-- Watched history, including marking a whole season or show watched.
-- Favourites, to and from your Trakt watchlist.
-- Ratings on movies, shows, seasons, and episodes.
-- Dropped shows.
+- Playback (start, pause, stop and position), with resume points coming back from Trakt
+- Watched history, including whole seasons and shows
+- Favourites, which map to your Trakt watchlist
+- Ratings for movies, shows, seasons and episodes
+- Shows you've marked as dropped
 
-Trakt does not know titles identified only by anime databases (Kitsu, MyAnimeList, AniList), so the addon skips them and keeps syncing the rest.
+Titles identified only by anime databases (Kitsu, MyAnimeList, AniList) are skipped, because Trakt doesn't recognise those IDs. Everything else still syncs.
 
-Unmarking a title as watched removes only the plays this addon recorded. A Trakt outage cannot erase synced state. If Trakt cannot be read, the addon reports nothing new. If your Trakt connection lapses, AIOStreams holds your events and delivers them once you reconnect.
+Unmarking a title as watched only removes plays that this addon recorded. If Trakt can't be read, the addon reports no changes. If your Trakt connection expires, AIOStreams holds your events and delivers them after you reconnect.
 
 ## Requirements
 
-- AIOStreams with watch state enabled (on by default).
-- A Trakt account and your own Trakt API app. Create one at trakt.tv under Settings → Your API Apps and keep the client id. The addon works with or without a client secret. Sign-in uses a device code; the form asks for a Redirect URI, enter `urn:ietf:wg:oauth:2.0:oob`.
-- Docker, or Python 3.11+.
+- AIOStreams with watch state enabled (the default)
+- A Trakt account
+- Docker, or Python 3.11+ with [uv](https://docs.astral.sh/uv/)
 
-## Install
+## Installation
 
-1. Set the environment (below) and start the addon:
+### 1. Create a Trakt API app
 
-   ```
-   docker compose up -d
-   ```
+On trakt.tv, go to **Settings → Your API Apps** and create an app. When the form asks for a Redirect URI, enter `urn:ietf:wg:oauth:2.0:oob`.
 
-   Without Docker, install with uv (see Development) and run `uv run aiostreams-trakt-addon`.
+Copy the client ID, and the client secret if Trakt issued one.
 
-2. Add the addon to AIOStreams with this manifest URL:
+### 2. Start the addon
 
-   ```
-   https://your-host/<INSTALL_KEY>/manifest.json
-   ```
+First you need to generate an install key. It alone authenticates requests to the addon, so treat it like a password. To generate one:
 
-3. Connect Trakt for each viewer at:
+```
+openssl rand -hex 32
+```
 
-   ```
-   https://your-host/<INSTALL_KEY>/configure
-   ```
+**With Docker:** in `docker-compose.yml`, replace the `INSTALL_KEY` and `TRAKT_CLIENT_ID` placeholders. If you have a client secret, set `TRAKT_CLIENT_SECRET` too. Then run:
 
-   Pick a viewer and start the connect flow. The page shows a code; enter it on Trakt and approve. A viewer appears in the list after AIOStreams sends any event for them, or type the id by hand. Repeat for each viewer; each person connects their own Trakt account.
+```
+docker compose up -d
+```
 
-## Environment
+**Without Docker:**
 
-| Variable              | Required | Default                | Meaning                                                            |
-| --------------------- | -------- | ---------------------- | ------------------------------------------------------------------ |
-| `INSTALL_KEY`         | yes      |                        | Secret word in every addon URL. Use a long random string.          |
-| `TRAKT_CLIENT_ID`     | yes      |                        | Your Trakt API app's client id.                                    |
-| `TRAKT_CLIENT_SECRET` | no       |                        | Your Trakt API app's client secret, if Trakt issued one.           |
-| `TRAKT_API_BASE`      | no       | `https://api.trakt.tv` | Trakt API base URL override.                                       |
-| `DATA_DIR`            | no       | `./data`               | Where the addon keeps its data. Point it at a persistent volume.   |
-| `PORT`                | no       | `8787`                 | Listen port.                                                       |
-| `WORKER_POLL_SECONDS` | no       | `0.5`                  | Seconds between background worker passes.                          |
+```
+export INSTALL_KEY="your-install-key"
+export TRAKT_CLIENT_ID="your-client-id"
+uv sync --no-dev
+uv run aiostreams-trakt-addon
+```
 
-## Backup
+### 3. Add it to AIOStreams
 
-All state lives in one file, `$DATA_DIR/tracker.sqlite3`. Stop the addon, copy the file, start it again.
+Use this manifest URL:
+
+```
+http://your-host:8787/<INSTALL_KEY>/manifest.json
+```
+
+The addon serves plain HTTP. If AIOStreams reaches it over a network, put it behind an HTTPS reverse proxy and use the proxy's address instead.
+
+### 4. Connect Trakt
+
+A _viewer_ corresponds to a user in your AIOStreams configuration. Each viewer connects their own Trakt account.
+
+1. Open `http://your-host:8787/<INSTALL_KEY>/configure` (or the same path on your proxy).
+2. Pick a viewer. Viewers appear once AIOStreams has sent an event for them, so if the list is empty, play something first. You can also enter a viewer ID by hand.
+3. Start the connect flow, then enter the code on Trakt and approve. Codes expire after 10 minutes.
+
+## Configuration
+
+| Variable              | Required | Default                | Description                             |
+| --------------------- | -------- | ---------------------- | --------------------------------------- |
+| `INSTALL_KEY`         | Yes      |                        | Secret included in every addon URL      |
+| `TRAKT_CLIENT_ID`     | Yes      |                        | Client ID of your Trakt API app         |
+| `TRAKT_CLIENT_SECRET` | No       |                        | Client secret, if Trakt issued one      |
+| `TRAKT_API_BASE`      | No       | `https://api.trakt.tv` | Override for the Trakt API URL          |
+| `DATA_DIR`            | No       | `./data`               | Data directory. Use persistent storage. |
+| `PORT`                | No       | `8787`                 | Listen port                             |
 
 ## Troubleshooting
 
-- **Needs a reconnect:** open the configure page and connect again. Trakt tokens get revoked or expire. Transient outages and rate limits do not trigger this; the addon backs off and retries.
-- **Nothing syncs:** check `GET /healthz`. `trakt_configured` must be true and `viewers_connected` at least 1.
-- **Code expired:** device codes last 10 minutes. Start the flow again.
+**Nothing syncs.** Check the health endpoint:
+
+```
+curl http://your-host:8787/healthz
+```
+
+`trakt_configured` should be `true` and `viewers_connected` at least `1`. With Docker, `docker compose logs -f` shows the logs.
+
+**A viewer needs to reconnect.** Trakt tokens can expire or be revoked. Open the configure page and connect again. Temporary outages and rate limits don't require this, as the addon retries on its own.
+
+**The device code expired.** Start the connect flow again.
 
 ## Development
-
-Managed with [uv](https://docs.astral.sh/uv/). Python 3.11+.
 
 ```
 uv sync
@@ -77,4 +103,4 @@ uv run ruff check .
 uv run mypy src
 ```
 
-The suite needs no network and no Trakt account.
+Tests run without network access or a Trakt account.

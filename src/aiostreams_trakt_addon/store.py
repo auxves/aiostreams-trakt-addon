@@ -548,6 +548,12 @@ class Store:
         cursor = self._write("DELETE FROM jobs WHERE status = 'dead'")
         return cursor.rowcount
 
+    def prune_done_jobs(self, older_than: int) -> int:
+        cursor = self._write(
+            "DELETE FROM jobs WHERE status = 'done' AND created_at < ?", (older_than,)
+        )
+        return cursor.rowcount
+
     def defer_job(self, job_id: int, attempts: int, next_run_at: int, error: str) -> None:
         self._write(
             "UPDATE jobs SET attempts = ?, next_run_at = ?, last_error = ? WHERE id = ?",
@@ -600,6 +606,8 @@ class Store:
         try:
             blocks = json.loads(row["blocks"])
         except (TypeError, json.JSONDecodeError):
+            return None
+        if not isinstance(blocks, dict):
             return None
         return PullCache(version=str(row["version"]), blocks=blocks)
 
