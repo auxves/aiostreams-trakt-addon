@@ -319,18 +319,7 @@
         word-break: break-word;
         display: none;
       }
-      #at-out.at-show {
-        display: block;
-      }
-      #at-out.at-success {
-        background: #14261b;
-        border-color: #2d5a3f;
-      }
-      #at-out.at-error {
-        background: #2c1719;
-        border-color: #6b2f32;
-      }
-      .at-code {
+      #at-out-code {
         font-size: 1.6rem;
         font-weight: 800;
         letter-spacing: 0.15em;
@@ -383,7 +372,13 @@
         />
         <button id="at-start" class="at-connect" type="button">Connect</button>
       </div>
-      <div id="at-out" role="status"></div>
+      <div id="at-out" role="status" style="display: none">
+        <span id="at-out-text"></span
+        ><a id="at-out-link" target="_blank" rel="noopener" style="display: none"></a
+        ><span id="at-out-mid"></span>
+        <div id="at-out-code" style="display: none"></div>
+        <span id="at-out-tail"></span>
+      </div>
       <div class="at-hint">
         Keep this tab open until Trakt confirms the connection. A viewer id
         appears in the list after AIOStreams sends any event for that viewer.
@@ -391,6 +386,11 @@
     </main>
     <script>
       const out = document.getElementById("at-out");
+      const outText = document.getElementById("at-out-text");
+      const outLink = document.getElementById("at-out-link");
+      const outMid = document.getElementById("at-out-mid");
+      const outCode = document.getElementById("at-out-code");
+      const outTail = document.getElementById("at-out-tail");
       const btn = document.getElementById("at-start");
       const input = document.getElementById("at-viewer");
       const listEl = document.getElementById("at-viewer-list");
@@ -409,62 +409,50 @@
         try {
           render();
         } catch (e) {
-          // Display damage from page interference must not break state.
+          // Display damage must not break connect state or polling.
         }
       }
 
-      function clear() {
-        out.className = "";
-        out.replaceChildren();
+      function setOut(text, tone) {
+        outText.textContent = text;
+        outLink.style.display = "none";
+        outMid.textContent = "";
+        outCode.style.display = "none";
+        outTail.textContent = "";
+        out.style.background =
+          tone === "success" ? "#14261b" : tone === "error" ? "#2c1719" : "";
+        out.style.borderColor =
+          tone === "success" ? "#2d5a3f" : tone === "error" ? "#6b2f32" : "";
+        out.style.display = "block";
       }
 
       function showText(text, cls) {
-        safeRender(() => showTextImpl(text, cls));
-      }
-
-      function showTextImpl(text, cls) {
-        out.className = "at-show" + (cls ? " " + cls : "");
-        out.replaceChildren(document.createTextNode(text));
+        setOut(text, cls === "at-error" ? "error" : "");
       }
 
       function showConnected(who) {
-        safeRender(() => showConnectedImpl(who));
-      }
-
-      function showConnectedImpl(who) {
-        out.className = "at-show at-success";
-        out.replaceChildren(
-          document.createTextNode("✓ Connected as "),
-          Object.assign(document.createElement("strong"), { textContent: who }),
-          document.createTextNode(". You can close this tab."),
-        );
+        setOut("\u2713 Connected as " + who + ". You can close this tab.", "success");
       }
 
       function showPending(url, code) {
-        safeRender(() => showPendingImpl(url, code));
-      }
-
-      function showPendingImpl(url, code) {
-        out.className = "at-show";
-        out.replaceChildren();
-        out.append("Go to ");
-        const link = document.createElement("a");
-        link.textContent = url;
+        outText.textContent = "Go to ";
+        outLink.textContent = url;
         try {
           const parsed = new URL(url, window.location.origin);
           if (parsed.protocol === "http:" || parsed.protocol === "https:") {
-            link.href = parsed.toString();
+            outLink.href = parsed.toString();
           }
         } catch (e) {
           // Leave href unset for invalid URLs.
         }
-        link.target = "_blank";
-        link.rel = "noopener";
-        out.append(link, " and enter:");
-        const codeEl = document.createElement("div");
-        codeEl.className = "at-code";
-        codeEl.textContent = code;
-        out.append(codeEl, "Waiting for approval…");
+        outLink.style.display = "";
+        outMid.textContent = " and enter:";
+        outCode.textContent = code;
+        outCode.style.display = "block";
+        outTail.textContent = "Waiting for approval\u2026";
+        out.style.background = "";
+        out.style.borderColor = "";
+        out.style.display = "block";
       }
 
       function stopPolling() {

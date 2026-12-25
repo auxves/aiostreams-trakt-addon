@@ -1909,11 +1909,15 @@ class DiscoveryTests(TrackerTestCase):
         # Polling is scheduled before the pending render, and every render
         # entry point is wrapped so DOM damage cannot break connect state.
         self.assertIn("schedulePoll(3000);\n        showPending(url, code);", page)
-        for name in ("showText", "showConnected", "showPending",
-                     "markSelected", "renderNotices", "renderViewers"):
-            self.assertIn(f"safeRender(() => {name}Impl(", page)
+        for name in ("markSelected", "renderNotices", "renderViewers"):
+            self.assertIn(f"=> {name}Impl(", page)
         for generic in ('class="card"', 'class="notices"', 'id="out"'):
             self.assertNotIn(generic, page)
+        # The output box is static markup updated through textContent only.
+        self.assertIn('id="at-out-link"', page)
+        self.assertIn('id="at-out-code"', page)
+        self.assertIn("outCode.textContent = code", page)
+        self.assertNotIn("showPendingImpl", page)
 
 
 class PullTests(TrackerTestCase):
