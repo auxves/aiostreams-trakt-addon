@@ -612,6 +612,45 @@
         return pill;
       }
 
+      function buildConfirm(entry) {
+        const confirm = document.createElement("div");
+        confirm.className = "at-confirm";
+        const confirmInner = document.createElement("div");
+        confirmInner.className = "at-confirm-inner";
+        const confirmRow = document.createElement("div");
+        confirmRow.className = "at-confirm-row";
+        const confirmText = document.createElement("span");
+        confirmText.className = "at-confirm-text";
+        const strong = document.createElement("strong");
+        strong.textContent = entry.name;
+        strong.style.color = "var(--text)";
+        confirmText.append(
+          document.createTextNode("Disconnect "),
+          strong,
+          document.createTextNode("? Sync pauses until they connect again."),
+        );
+        const cancel = document.createElement("button");
+        cancel.type = "button";
+        cancel.className = "at-confirm-cancel";
+        cancel.textContent = "Cancel";
+        const yes = document.createElement("button");
+        yes.type = "button";
+        yes.className = "at-confirm-yes";
+        yes.textContent = "Disconnect";
+        cancel.addEventListener("click", (event) => {
+          event.stopPropagation();
+          confirm.classList.remove("at-open");
+        });
+        yes.addEventListener("click", (event) => {
+          event.stopPropagation();
+          confirmDisconnect(entry, yes);
+        });
+        confirmRow.append(confirmText, yes, cancel);
+        confirmInner.append(confirmRow);
+        confirm.append(confirmInner);
+        return confirm;
+      }
+
       function makeRow(entry) {
         const row = document.createElement("div");
         row.className = "at-viewer-row";
@@ -638,46 +677,20 @@
             "aria-label",
             "Disconnect " + (entry.id || "configuration owner"),
           );
-          const confirm = document.createElement("div");
-          confirm.className = "at-confirm";
-          const confirmInner = document.createElement("div");
-          confirmInner.className = "at-confirm-inner";
-          const confirmRow = document.createElement("div");
-          confirmRow.className = "at-confirm-row";
-          const confirmText = document.createElement("span");
-          confirmText.className = "at-confirm-text";
-          confirmText.append(
-            "Disconnect ",
-            Object.assign(document.createElement("strong"), {
-              textContent: entry.name,
-              style: "color: var(--text)",
-            }),
-            "? Sync pauses until they connect again.",
-          );
-          const cancel = document.createElement("button");
-          cancel.type = "button";
-          cancel.className = "at-confirm-cancel";
-          cancel.textContent = "Cancel";
-          const yes = document.createElement("button");
-          yes.type = "button";
-          yes.className = "at-confirm-yes";
-          yes.textContent = "Disconnect";
-          cancel.addEventListener("click", (event) => {
-            event.stopPropagation();
-            confirm.classList.remove("at-open");
-          });
-          yes.addEventListener("click", (event) => {
-            event.stopPropagation();
-            confirmDisconnect(entry, yes);
-          });
-          confirmRow.append(confirmText, yes, cancel);
-          confirmInner.append(confirmRow);
-          confirm.append(confirmInner);
+          let confirm = null;
           x.addEventListener("click", (event) => {
             event.stopPropagation();
-            confirm.classList.toggle("at-open");
+            if (!confirm) {
+              confirm = buildConfirm(entry);
+              row.append(confirm);
+              requestAnimationFrame(() =>
+                confirm.classList.add("at-open"),
+              );
+            } else {
+              confirm.classList.toggle("at-open");
+            }
           });
-          row.append(x, confirm);
+          row.append(x);
         }
         row.addEventListener("click", () => pickViewer(entry.id));
         return row;
