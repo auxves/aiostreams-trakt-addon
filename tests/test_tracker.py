@@ -232,7 +232,7 @@ class PushTests(TrackerTestCase):
         self.assertEqual(self.job_statuses(), [])
 
     def test_push_unconfigured_trakt_returns_401(self):
-        app = self.make_app({"INSTALL_KEY": "k2", "DATA_DIR": tempfile.mkdtemp()})
+        app = App(Config(install_key="k2", data_dir=tempfile.mkdtemp()))
         server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(app))
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()

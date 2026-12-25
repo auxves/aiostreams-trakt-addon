@@ -25,13 +25,7 @@ Unmarking a title as watched only removes plays that this addon recorded. If Tra
 
 ## Installation
 
-### 1. Create a Trakt API app
-
-Go to [developer.trakt.tv/apps](https://developer.trakt.tv/apps) and create an app. When the form asks for a Redirect URI, enter `urn:ietf:wg:oauth:2.0:oob`.
-
-Copy the client ID, and the client secret if Trakt issued one.
-
-### 2. Start the addon
+### 1. Start the addon
 
 First you need to generate an install key. It alone authenticates requests to the addon, so treat it like a password. To generate one:
 
@@ -39,7 +33,7 @@ First you need to generate an install key. It alone authenticates requests to th
 openssl rand -hex 32
 ```
 
-**With Docker:** in `docker-compose.yml`, replace the `INSTALL_KEY` and `TRAKT_CLIENT_ID` placeholders. If you have a client secret, set `TRAKT_CLIENT_SECRET` too. Then run:
+**With Docker:** in `docker-compose.yml`, replace the `INSTALL_KEY` placeholder. Then run:
 
 ```
 docker compose up -d
@@ -49,12 +43,11 @@ docker compose up -d
 
 ```
 export INSTALL_KEY="your-install-key"
-export TRAKT_CLIENT_ID="your-client-id"
 uv sync --no-dev
 uv run aiostreams-trakt-addon
 ```
 
-### 3. Add it to AIOStreams
+### 2. Add it to AIOStreams
 
 Use this manifest URL:
 
@@ -64,7 +57,7 @@ http://your-host:8787/<INSTALL_KEY>/manifest.json
 
 The addon serves plain HTTP. If AIOStreams reaches it over a network, put it behind an HTTPS reverse proxy and use the proxy's address instead.
 
-### 4. Connect Trakt
+### 3. Connect Trakt
 
 A _viewer_ corresponds to a user in your AIOStreams configuration. Each viewer connects their own Trakt account.
 
@@ -77,11 +70,13 @@ A _viewer_ corresponds to a user in your AIOStreams configuration. Each viewer c
 | Variable              | Required | Default                | Description                             |
 | --------------------- | -------- | ---------------------- | --------------------------------------- |
 | `INSTALL_KEY`         | Yes      |                        | Secret included in every addon URL      |
-| `TRAKT_CLIENT_ID`     | Yes      |                        | Client ID of your Trakt API app         |
+| `TRAKT_CLIENT_ID`     | No       | Built-in app           | Client ID of your own Trakt API app     |
 | `TRAKT_CLIENT_SECRET` | No       |                        | Client secret, if Trakt issued one      |
 | `TRAKT_API_BASE`      | No       | `https://api.trakt.tv` | Override for the Trakt API URL          |
 | `DATA_DIR`            | No       | `./data`               | Data directory. Use persistent storage. |
 | `PORT`                | No       | `8787`                 | Listen port                             |
+
+To use your own Trakt API app instead of the built-in one, create it at [developer.trakt.tv/apps](https://developer.trakt.tv/apps) with Redirect URI `urn:ietf:wg:oauth:2.0:oob`, then set `TRAKT_CLIENT_ID` and, if Trakt issued one, `TRAKT_CLIENT_SECRET`.
 
 ## Troubleshooting
 
