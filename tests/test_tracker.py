@@ -679,6 +679,41 @@ class ConnectTests(TrackerTestCase):
         settings = self.fake.calls_to("GET", "/users/settings")
         self.assertEqual(len(settings), 1)
 
+    def test_pending_flow_takes_precedence_over_existing_token(self):
+        self.connect_viewer("sam")
+        self.app.store.save_tokens(
+            "sam", "old-token", "old-refresh", int(time.time()) + 86400
+        )
+        http("POST", f"{self.base}/connect/start", {"viewer": "sam"})
+        _status, body = http("GET", f"{self.base}/connect/status?viewer=sam")
+        self.assertEqual(body["status"], "pending")
+        self.assertEqual(len(self.fake.calls_to("POST", "/oauth/device/token")), 1)
+        self.fake.device_approved = True
+        self.app.store._write(
+            "UPDATE pending_devices SET last_poll_at = 0 WHERE viewer = ?", ("sam",)
+        )
+        _status, body = http("GET", f"{self.base}/connect/status?viewer=sam")
+        self.assertEqual(body["status"], "connected")
+        row = self.app.store.get_viewer("sam")
+        self.assertEqual(row.access_token, "at1")
+
+    def test_expired_pending_with_existing_token_returns_expired(self):
+        self.connect_viewer("sam")
+        http("POST", f"{self.base}/connect/start", {"viewer": "sam"})
+        self.app.store._write(
+            "UPDATE pending_devices SET expires_at = ? WHERE viewer = ?",
+            (int(time.time()) - 1, "sam"),
+        )
+        _status, body = http("GET", f"{self.base}/connect/status?viewer=sam")
+        self.assertEqual(body["status"], "expired")
+        self.assertIsNone(self.app.store.get_pending_device("sam"))
+
+    def test_existing_token_without_pending_returns_connected(self):
+        self.connect_viewer("sam")
+        _status, body = http("GET", f"{self.base}/connect/status?viewer=sam")
+        self.assertEqual(body["status"], "connected")
+        self.assertEqual(body["username"], "testuser")
+
     def test_device_flow_and_refresh_without_client_secret(self):
         app = self.make_app(
             {
@@ -1856,8 +1891,8 @@ class DiscoveryTests(TrackerTestCase):
         self.assertEqual(resp.status, 200)
         self.assertIn('fetch("viewers")', page)
         self.assertIn("Configuration owner", page)
-        self.assertIn("viewer-row", page)
-        self.assertIn('id="notices"', page)
+        self.assertIn("at-viewer-row", page)
+        self.assertIn('id="at-notices"', page)
         self.assertIn("renderNotices", page)
         self.assertIn("Reconnect needed", page)
         self.assertIn("failed permanently", page)
@@ -1865,6 +1900,24 @@ class DiscoveryTests(TrackerTestCase):
         self.assertIn('fetch("dead-jobs/dismiss"', page)
         self.assertIn("Dismiss", page)
         self.assertIn("dismissDeadJobs", page)
+
+    def test_configure_polling_survives_render_damage(self):
+        conn = HTTPConnection("127.0.0.1", self.port, timeout=10)
+        conn.request("GET", "/testkey/configure")
+        page = conn.getresponse().read().decode("utf-8")
+        conn.close()
+        # Polling is scheduled before the pending render, and every render
+        # entry point is wrapped so DOM damage cannot break connect state.
+        self.assertIn("schedulePoll(3000);\n        showPending(url, code);", page)
+        for name in ("markSelected", "renderNotices", "renderViewers"):
+            self.assertIn(f"=> {name}Impl(", page)
+        for generic in ('class="card"', 'class="notices"', 'id="out"'):
+            self.assertNotIn(generic, page)
+        # The output box is static markup updated through textContent only.
+        self.assertIn('id="at-out-link"', page)
+        self.assertIn('id="at-out-code"', page)
+        self.assertIn("outCode.textContent = code", page)
+        self.assertNotIn("showPendingImpl", page)
 
 
 class PullTests(TrackerTestCase):

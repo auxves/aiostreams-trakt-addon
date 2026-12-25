@@ -44,7 +44,7 @@
         justify-content: center;
         padding: 40px 16px 56px;
       }
-      .card {
+      .at-card {
         width: 100%;
         max-width: 560px;
         height: fit-content;
@@ -59,12 +59,12 @@
         margin: 0 0 8px;
         letter-spacing: -0.01em;
       }
-      .intro {
+      .at-intro {
         margin: 0 0 24px;
         color: var(--muted);
         font-size: 0.95rem;
       }
-      .section-label {
+      .at-section-label {
         display: block;
         font-size: 0.75rem;
         font-weight: 700;
@@ -73,13 +73,13 @@
         color: var(--faint);
         margin: 0 0 10px;
       }
-      #viewerList {
+      #at-viewer-list {
         display: flex;
         flex-direction: column;
         gap: 8px;
         margin-bottom: 24px;
       }
-      .viewer-row {
+      .at-viewer-row {
         display: flex;
         align-items: center;
         justify-content: space-between;
@@ -98,35 +98,35 @@
           border-color 0.15s ease,
           box-shadow 0.15s ease;
       }
-      .viewer-row:hover {
+      .at-viewer-row:hover {
         background: var(--panel-hover);
         border-color: var(--border-hover);
       }
-      .viewer-row:focus-visible {
+      .at-viewer-row:focus-visible {
         outline: 2px solid var(--accent);
         outline-offset: 2px;
       }
-      .viewer-row.selected {
+      .at-viewer-row.at-selected {
         border-color: var(--accent);
         background: rgba(237, 28, 36, 0.08);
         box-shadow: 0 0 0 1px rgba(237, 28, 36, 0.45);
       }
-      .viewer-main {
+      .at-viewer-main {
         min-width: 0;
       }
-      .viewer-name {
+      .at-viewer-name {
         display: block;
         font-weight: 600;
         font-size: 0.98rem;
         word-break: break-all;
       }
-      .viewer-sub {
+      .at-viewer-sub {
         display: block;
         font-size: 0.8rem;
         color: var(--muted);
         margin-top: 1px;
       }
-      .pill {
+      .at-pill {
         flex: none;
         display: inline-flex;
         align-items: center;
@@ -140,49 +140,49 @@
         font-weight: 600;
         white-space: nowrap;
       }
-      .pill .dot {
+      .at-pill .at-dot {
         width: 8px;
         height: 8px;
         border-radius: 50%;
         background: #59616d;
       }
-      .pill.connected {
+      .at-pill.at-connected {
         color: var(--green-text);
         border-color: rgba(53, 194, 110, 0.35);
         background: rgba(53, 194, 110, 0.1);
       }
-      .pill.connected .dot {
+      .at-pill.at-connected .at-dot {
         background: var(--green);
         box-shadow: 0 0 6px rgba(53, 194, 110, 0.8);
       }
-      .pill.warn {
+      .at-pill.at-warn {
         color: var(--amber-text);
         border-color: rgba(232, 163, 61, 0.4);
         background: rgba(232, 163, 61, 0.1);
       }
-      .pill.warn .dot {
+      .at-pill.at-warn .at-dot {
         background: var(--amber);
         box-shadow: 0 0 6px rgba(232, 163, 61, 0.8);
       }
-      .pill.failed {
+      .at-pill.at-failed {
         color: var(--rose-text);
         border-color: rgba(229, 83, 75, 0.4);
         background: rgba(229, 83, 75, 0.1);
       }
-      .pill.failed .dot {
+      .at-pill.at-failed .at-dot {
         background: var(--rose);
         box-shadow: 0 0 6px rgba(229, 83, 75, 0.8);
       }
-      .notices {
+      .at-notices {
         display: flex;
         flex-direction: column;
         gap: 10px;
         margin-bottom: 24px;
       }
-      .notices:empty {
+      .at-notices:empty {
         display: none;
       }
-      .notice {
+      .at-notice {
         display: flex;
         gap: 12px;
         padding: 13px 14px;
@@ -191,20 +191,20 @@
         border-left-width: 4px;
         font-size: 0.9rem;
       }
-      .notice-icon {
+      .at-notice-icon {
         flex: none;
         line-height: 1.4;
       }
-      .notice strong {
+      .at-notice strong {
         display: block;
         font-size: 0.93rem;
         margin-bottom: 2px;
       }
-      .notice p {
+      .at-notice p {
         margin: 0;
         color: var(--muted);
       }
-      .notice code {
+      .at-notice code {
         font-family:
           ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
         font-size: 0.82em;
@@ -213,28 +213,28 @@
         border-radius: 5px;
         color: var(--text);
       }
-      .notice.failed {
+      .at-notice.at-failed {
         border-left-color: var(--rose);
         background: rgba(229, 83, 75, 0.07);
       }
-      .notice.failed strong {
+      .at-notice.at-failed strong {
         color: var(--rose-text);
       }
-      .notice.warn {
+      .at-notice.at-warn {
         border-left-color: var(--amber);
         background: rgba(232, 163, 61, 0.07);
       }
-      .notice.warn strong {
+      .at-notice.at-warn strong {
         color: var(--amber-text);
       }
-      .notice.drift {
+      .at-notice.at-drift {
         border-left-color: var(--violet);
         background: rgba(154, 123, 224, 0.08);
       }
-      .notice.drift strong {
+      .at-notice.at-drift strong {
         color: var(--violet-text);
       }
-      .notice button.dismiss {
+      .at-notice button.at-dismiss {
         flex: none;
         align-self: center;
         margin-left: auto;
@@ -252,23 +252,23 @@
           border-color 0.15s ease,
           color 0.15s ease;
       }
-      .notice button.dismiss:hover:not(:disabled) {
+      .at-notice button.at-dismiss:hover:not(:disabled) {
         color: var(--text);
         background: rgba(255, 255, 255, 0.05);
         border-color: var(--border-hover);
       }
-      .notice button.dismiss:disabled {
+      .at-notice button.at-dismiss:disabled {
         opacity: 0.55;
         cursor: default;
       }
-      .empty-note {
+      .at-empty-note {
         padding: 12px 14px;
         border: 1px dashed var(--border);
         border-radius: 12px;
         color: var(--faint);
         font-size: 0.88rem;
       }
-      .row {
+      .at-row {
         display: flex;
         gap: 8px;
       }
@@ -288,7 +288,7 @@
         outline-offset: 1px;
         border-color: var(--accent);
       }
-      button.connect {
+      button.at-connect {
         padding: 10px 18px;
         font-size: 0.95rem;
         font-weight: 600;
@@ -301,45 +301,34 @@
         white-space: nowrap;
         transition: background 0.15s ease;
       }
-      button.connect:hover {
+      button.at-connect:hover {
         background: var(--accent-dark);
       }
-      button.connect:disabled {
+      button.at-connect:disabled {
         opacity: 0.6;
         cursor: default;
       }
-      #out {
+      #at-out {
         margin-top: 18px;
         padding: 14px;
         border-radius: 10px;
         border: 1px solid var(--border);
         background: #121317;
         font-size: 0.92rem;
-        white-space: pre-wrap;
         word-break: break-word;
         display: none;
       }
-      #out.show {
-        display: block;
-      }
-      #out.success {
-        background: #14261b;
-        border-color: #2d5a3f;
-      }
-      #out.error {
-        background: #2c1719;
-        border-color: #6b2f32;
-      }
-      .code {
+      #at-out-code {
         font-size: 1.6rem;
         font-weight: 800;
         letter-spacing: 0.15em;
-        margin: 8px 0;
+        margin: 6px 0;
+        line-height: 1.2;
       }
       a {
         color: #ff5a5f;
       }
-      .hint {
+      .at-hint {
         margin-top: 18px;
         font-size: 0.8rem;
         color: var(--faint);
@@ -348,13 +337,13 @@
         body {
           padding: 20px 10px 40px;
         }
-        .card {
+        .at-card {
           padding: 20px 16px;
         }
-        .viewer-row {
+        .at-viewer-row {
           padding: 11px 12px;
         }
-        .pill {
+        .at-pill {
           font-size: 0.72rem;
           padding: 3px 9px;
         }
@@ -362,39 +351,44 @@
     </style>
   </head>
   <body>
-    <main class="card">
+    <main class="at-card">
       <h1>Trakt Addon for AIOStreams</h1>
-      <p class="intro">
+      <p class="at-intro">
         Syncs AIOStreams watch state to Trakt. Connect each viewer once: pick a
         viewer below, start the connect flow, then approve the code on Trakt.
         The list shows every viewer id AIOStreams has sent this addon, plus the
         configuration owner.
       </p>
-      <div id="notices" class="notices"></div>
-      <span class="section-label" id="viewersLabel">Viewers</span>
-      <div id="viewerList" role="listbox" aria-labelledby="viewersLabel"></div>
-      <label class="section-label" for="viewer">Or enter a viewer id</label>
-      <div class="row">
+      <div id="at-notices" class="at-notices"></div>
+      <span class="at-section-label" id="at-viewers-label">Viewers</span>
+      <div id="at-viewer-list" role="listbox" aria-labelledby="at-viewers-label"></div>
+      <label class="at-section-label" for="at-viewer">Or enter a viewer id</label>
+      <div class="at-row">
         <input
-          id="viewer"
+          id="at-viewer"
           type="text"
           placeholder="Type a viewer id"
           autocomplete="off"
         />
-        <button id="start" class="connect" type="button">Connect</button>
+        <button id="at-start" class="at-connect" type="button">Connect</button>
       </div>
-      <div id="out" role="status"></div>
-      <div class="hint">
+      <div id="at-out" role="status" style="display: none"><span id="at-out-text"></span><a id="at-out-link" target="_blank" rel="noopener" style="display: none"></a><span id="at-out-mid"></span><div id="at-out-code" style="display: none"></div><span id="at-out-tail"></span></div>
+      <div class="at-hint">
         Keep this tab open until Trakt confirms the connection. A viewer id
         appears in the list after AIOStreams sends any event for that viewer.
       </div>
     </main>
     <script>
-      const out = document.getElementById("out");
-      const btn = document.getElementById("start");
-      const input = document.getElementById("viewer");
-      const listEl = document.getElementById("viewerList");
-      const noticesEl = document.getElementById("notices");
+      const out = document.getElementById("at-out");
+      const outText = document.getElementById("at-out-text");
+      const outLink = document.getElementById("at-out-link");
+      const outMid = document.getElementById("at-out-mid");
+      const outCode = document.getElementById("at-out-code");
+      const outTail = document.getElementById("at-out-tail");
+      const btn = document.getElementById("at-start");
+      const input = document.getElementById("at-viewer");
+      const listEl = document.getElementById("at-viewer-list");
+      const noticesEl = document.getElementById("at-notices");
       let viewer = "";
       let selected = null;
       let discovered = [];
@@ -405,46 +399,54 @@
       let pollTimer = null;
       let failures = 0;
 
-      function clear() {
-        out.className = "";
-        out.replaceChildren();
+      function safeRender(render) {
+        try {
+          render();
+        } catch (e) {
+          // Display damage must not break connect state or polling.
+        }
+      }
+
+      function setOut(text, tone) {
+        outText.textContent = text;
+        outLink.style.display = "none";
+        outMid.textContent = "";
+        outCode.style.display = "none";
+        outTail.textContent = "";
+        out.style.background =
+          tone === "success" ? "#14261b" : tone === "error" ? "#2c1719" : "";
+        out.style.borderColor =
+          tone === "success" ? "#2d5a3f" : tone === "error" ? "#6b2f32" : "";
+        out.style.display = "block";
       }
 
       function showText(text, cls) {
-        out.className = "show" + (cls ? " " + cls : "");
-        out.replaceChildren(document.createTextNode(text));
+        setOut(text, cls === "at-error" ? "error" : "");
       }
 
       function showConnected(who) {
-        out.className = "show success";
-        out.replaceChildren(
-          document.createTextNode("✓ Connected as "),
-          Object.assign(document.createElement("strong"), { textContent: who }),
-          document.createTextNode(". You can close this tab."),
-        );
+        setOut("\u2713 Connected as " + who + ". You can close this tab.", "success");
       }
 
       function showPending(url, code) {
-        out.className = "show";
-        out.replaceChildren();
-        out.append("Go to ");
-        const link = document.createElement("a");
-        link.textContent = url;
+        outText.textContent = "Go to ";
+        outLink.textContent = url;
         try {
           const parsed = new URL(url, window.location.origin);
           if (parsed.protocol === "http:" || parsed.protocol === "https:") {
-            link.href = parsed.toString();
+            outLink.href = parsed.toString();
           }
         } catch (e) {
           // Leave href unset for invalid URLs.
         }
-        link.target = "_blank";
-        link.rel = "noopener";
-        out.append(link, " and enter:");
-        const codeEl = document.createElement("div");
-        codeEl.className = "code";
-        codeEl.textContent = code;
-        out.append(codeEl, "Waiting for approval…");
+        outLink.style.display = "";
+        outMid.textContent = " and enter:";
+        outCode.textContent = code;
+        outCode.style.display = "block";
+        outTail.textContent = "Waiting for approval\u2026";
+        out.style.background = "";
+        out.style.borderColor = "";
+        out.style.display = "block";
       }
 
       function stopPolling() {
@@ -478,20 +480,20 @@
       function makePill(entry) {
         const pill = document.createElement("span");
         const dot = document.createElement("span");
-        dot.className = "dot";
+        dot.className = "at-dot";
         const label = document.createElement("span");
         if (entry.deadJobs > 0) {
-          pill.className = "pill failed";
+          pill.className = "at-pill at-failed";
           label.textContent = entry.deadJobs + " failed";
         } else if (entry.needsReconnect) {
-          pill.className = "pill warn";
+          pill.className = "at-pill at-warn";
           label.textContent = "Reconnect needed";
         } else if (entry.connected) {
-          pill.className = "pill connected";
+          pill.className = "at-pill at-connected";
           label.textContent =
             "Connected" + (entry.username ? " · " + entry.username : "");
         } else {
-          pill.className = "pill";
+          pill.className = "at-pill";
           label.textContent = "Not connected";
         }
         pill.append(dot, label);
@@ -501,16 +503,16 @@
       function makeRow(entry) {
         const row = document.createElement("button");
         row.type = "button";
-        row.className = "viewer-row";
+        row.className = "at-viewer-row";
         row.dataset.viewer = entry.id;
         row.setAttribute("role", "option");
         const main = document.createElement("span");
-        main.className = "viewer-main";
+        main.className = "at-viewer-main";
         const name = document.createElement("span");
-        name.className = "viewer-name";
+        name.className = "at-viewer-name";
         name.textContent = entry.name;
         const sub = document.createElement("span");
-        sub.className = "viewer-sub";
+        sub.className = "at-viewer-sub";
         sub.textContent = entry.sub;
         main.append(name, sub);
         row.append(main, makePill(entry));
@@ -519,18 +521,22 @@
       }
 
       function markSelected() {
-        for (const row of listEl.querySelectorAll(".viewer-row")) {
+        safeRender(() => markSelectedImpl());
+      }
+
+      function markSelectedImpl() {
+        for (const row of listEl.querySelectorAll(".at-viewer-row")) {
           const active = selected !== null && row.dataset.viewer === selected;
-          row.classList.toggle("selected", active);
+          row.classList.toggle("at-selected", active);
           row.setAttribute("aria-selected", active ? "true" : "false");
         }
       }
 
       function makeNotice(kind, icon, headline, bodyParts) {
         const notice = document.createElement("div");
-        notice.className = "notice " + kind;
+        notice.className = "at-notice at-" + kind;
         const iconEl = document.createElement("span");
-        iconEl.className = "notice-icon";
+        iconEl.className = "at-notice-icon";
         iconEl.textContent = icon;
         const wrap = document.createElement("div");
         const strong = document.createElement("strong");
@@ -591,7 +597,7 @@
         );
         const dismiss = document.createElement("button");
         dismiss.type = "button";
-        dismiss.className = "dismiss";
+        dismiss.className = "at-dismiss";
         dismiss.textContent = "Dismiss";
         dismiss.addEventListener("click", () => dismissDeadJobs(dismiss));
         notice.append(dismiss);
@@ -664,6 +670,10 @@
       }
 
       function renderNotices() {
+        safeRender(() => renderNoticesImpl());
+      }
+
+      function renderNoticesImpl() {
         noticesEl.replaceChildren();
         const entries = allEntries();
         const totalDead = entries.reduce(
@@ -678,6 +688,10 @@
       }
 
       function renderViewers() {
+        safeRender(() => renderViewersImpl());
+      }
+
+      function renderViewersImpl() {
         listEl.replaceChildren();
         const owner = ownerEntry || {
           viewer: "",
@@ -712,7 +726,7 @@
         }
         if (!discovered.length) {
           const note = document.createElement("div");
-          note.className = "empty-note";
+          note.className = "at-empty-note";
           note.textContent =
             "No other viewers discovered yet. Play something in AIOStreams " +
             "as another user and their viewer id will appear here.";
@@ -764,7 +778,7 @@
           loadViewers();
         } catch (e) {
           button.disabled = false;
-          showText("Could not dismiss the failed events. Try again.", "error");
+          showText("Could not dismiss the failed events. Try again.", "at-error");
         }
       }
 
@@ -783,8 +797,8 @@
           );
         } catch (e) {
           failures += 1;
-          showText("Connection lost. Retrying…");
           schedulePoll(Math.min(3000 * failures, 30000));
+          showText("Connection lost. Retrying…");
           return;
         }
         let data;
@@ -794,12 +808,12 @@
         } catch (e) {
           failures += 1;
           if (failures > 10) {
-            showText(
-              "Lost contact with the addon. Press Connect to retry.",
-              "error",
-            );
             btn.disabled = false;
             btn.textContent = "Connect";
+            showText(
+              "Lost contact with the addon. Press Connect to retry.",
+              "at-error",
+            );
             return;
           }
           schedulePoll(Math.min(3000 * failures, 30000));
@@ -807,19 +821,19 @@
         }
         failures = 0;
         if (data.status === "connected") {
-          showConnected(data.username || viewer || "owner");
           btn.disabled = false;
           btn.textContent = "Connect";
+          showConnected(data.username || viewer || "owner");
           loadViewers();
           return;
         }
         if (data.status === "expired") {
-          showText(
-            "The code expired or was denied. Press Connect to start again.",
-            "error",
-          );
           btn.disabled = false;
           btn.textContent = "Connect";
+          showText(
+            "The code expired or was denied. Press Connect to start again.",
+            "at-error",
+          );
           return;
         }
         schedulePoll(3000);
@@ -842,26 +856,26 @@
             body: JSON.stringify({ viewer: viewer }),
           });
         } catch (e) {
-          showText("Error: could not reach the addon.", "error");
           btn.disabled = false;
           btn.textContent = "Connect";
+          showText("Error: could not reach the addon.", "at-error");
           return;
         }
         let data;
         try {
           data = await res.json();
         } catch (e) {
-          showText("Error: invalid response from the addon.", "error");
           btn.disabled = false;
           btn.textContent = "Connect";
+          showText("Error: invalid response from the addon.", "at-error");
           return;
         }
         if (!res.ok) {
           const detail =
             data && data.error ? String(data.error) : String(res.status);
-          showText("Error: " + detail, "error");
           btn.disabled = false;
           btn.textContent = "Connect";
+          showText("Error: " + detail, "at-error");
           return;
         }
         const url =
@@ -869,8 +883,8 @@
             ? data.verification_url
             : "https://trakt.tv/activate";
         const code = typeof data.user_code === "string" ? data.user_code : "";
-        showPending(url, code);
         schedulePoll(3000);
+        showPending(url, code);
       }
 
       btn.addEventListener("click", startConnect);

@@ -223,13 +223,14 @@ class App:
         }, None
 
     def connect_status(self, viewer: str) -> JsonDict:
-        row = self.store.get_viewer(viewer)
-        if row and row.access_token and not row.needs_reconnect:
-            return {"status": "connected", "username": row.username}
         pending = self.store.get_pending_device(viewer)
         if pending is None:
+            row = self.store.get_viewer(viewer)
+            if row and row.access_token and not row.needs_reconnect:
+                return {"status": "connected", "username": row.username}
             return {"status": "expired"}
         if pending.expires_at <= now_seconds():
+            log.info("pending device flow for viewer %s expired", viewer)
             self.store.clear_pending_device(viewer)
             return {"status": "expired"}
         interval = max(pending.interval_seconds, MIN_DEVICE_POLL_INTERVAL)
@@ -241,6 +242,11 @@ class App:
         except TraktError as err:
             if err.status in (400, 429):
                 return {"status": "pending"}
+            log.info(
+                "pending device flow for viewer %s ended: Trakt %s",
+                viewer,
+                err.status,
+            )
             self.store.clear_pending_device(viewer)
             return {"status": "expired"}
         if not isinstance(data, dict):
