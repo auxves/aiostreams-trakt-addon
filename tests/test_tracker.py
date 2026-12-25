@@ -195,7 +195,7 @@ class ManifestTests(TrackerTestCase):
         status, body = http("GET", f"http://127.0.0.1:{self.port}/healthz")
         self.assertEqual(status, 200)
         self.assertTrue(body["ok"])
-        self.assertTrue(body["trakt_configured"])
+        self.assertNotIn("trakt_configured", body)
 
 
 class PushTests(TrackerTestCase):
@@ -231,7 +231,7 @@ class PushTests(TrackerTestCase):
         self.assertEqual(status, 204)
         self.assertEqual(self.job_statuses(), [])
 
-    def test_push_unconfigured_trakt_returns_401(self):
+    def test_push_unconnected_viewer_returns_401(self):
         app = App(Config(install_key="k2", data_dir=tempfile.mkdtemp()))
         server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(app))
         thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -246,7 +246,7 @@ class PushTests(TrackerTestCase):
             self.assertEqual(status, 401)
             status, body = http("GET", f"http://127.0.0.1:{port}/healthz")
             self.assertEqual(status, 200)
-            self.assertFalse(body["trakt_configured"])
+            self.assertNotIn("trakt_configured", body)
         finally:
             server.shutdown()
             server.server_close()
@@ -783,7 +783,7 @@ class ConnectTests(TrackerTestCase):
         try:
             base = f"http://127.0.0.1:{server.server_address[1]}/testkey"
             status, body = http("GET", f"http://127.0.0.1:{server.server_address[1]}/healthz")
-            self.assertTrue(body["trakt_configured"])
+            self.assertNotIn("trakt_configured", body)
             status, body = http("POST", f"{base}/connect/start", {"viewer": "sam"})
             self.assertEqual(status, 200)
             self.fake.device_approved = True

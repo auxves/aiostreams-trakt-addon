@@ -8,6 +8,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 
 DEFAULT_TRAKT_CLIENT_ID = "cZjxEWKOw-Tr9Us5AAj-e7AkJN8uysJ2ktBne0sVnb8"
+PLACEHOLDER_INSTALL_KEY = "replace-with-a-long-random-string"
 
 
 class ConfigError(ValueError):
@@ -29,8 +30,10 @@ def _parse_poll_seconds(raw: str) -> float:
         seconds = float(raw)
     except ValueError:
         raise ConfigError(f"WORKER_POLL_SECONDS must be a number, got {raw!r}") from None
-    if not math.isfinite(seconds) or seconds < 0:
-        raise ConfigError(f"WORKER_POLL_SECONDS must be a finite number >= 0, got {seconds}")
+    if not math.isfinite(seconds) or not 0.05 <= seconds <= 60:
+        raise ConfigError(
+            f"WORKER_POLL_SECONDS must be between 0.05 and 60, got {seconds}"
+        )
     return seconds
 
 
@@ -49,6 +52,11 @@ class Config:
     @classmethod
     def from_env(cls, environ: Mapping[str, str] | None = None) -> Config:
         env: Mapping[str, str] = os.environ if environ is None else environ
+        if env.get("INSTALL_KEY", "") == PLACEHOLDER_INSTALL_KEY:
+            raise ConfigError(
+                "INSTALL_KEY is still the docker-compose placeholder; "
+                "set it to a long random string"
+            )
         return cls(
             install_key=env.get("INSTALL_KEY", ""),
             trakt_client_id=env.get("TRAKT_CLIENT_ID") or DEFAULT_TRAKT_CLIENT_ID,
@@ -59,6 +67,3 @@ class Config:
             worker_poll_seconds=_parse_poll_seconds(env.get("WORKER_POLL_SECONDS", "0.5")),
         )
 
-    @property
-    def trakt_configured(self) -> bool:
-        return bool(self.trakt_client_id)

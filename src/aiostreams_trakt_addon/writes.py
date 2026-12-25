@@ -73,7 +73,7 @@ class TraktWrites:
                 return
             body: JsonDict = {"movies": [{"ids": event.ids.trakt, "watched_at": watched_at}]}
             self._client.call(viewer, "POST", "/sync/history", body)
-            self._store.add_ledger(viewer, item_key, base, "movie", None, None, at)
+            self._store.add_ledger_rows([(viewer, item_key, base, "movie", None, None, at)])
             return
         seasons: dict[int, list[JsonDict]] = {}
         written: list[Target] = []
@@ -97,16 +97,20 @@ class TraktWrites:
         ]
         body = {"shows": [{"ids": event.ids.trakt, "seasons": season_entries}]}
         self._client.call(viewer, "POST", "/sync/history", body)
-        for target in written:
-            self._store.add_ledger(
-                viewer,
-                f"episode:{base}:{target.season}:{target.episode}",
-                base,
-                "episode",
-                target.season,
-                target.episode,
-                at,
-            )
+        self._store.add_ledger_rows(
+            [
+                (
+                    viewer,
+                    f"episode:{base}:{target.season}:{target.episode}",
+                    base,
+                    "episode",
+                    target.season,
+                    target.episode,
+                    at,
+                )
+                for target in written
+            ]
+        )
 
     def history_remove(self, viewer: str, event: Event, targets: Sequence[Target]) -> None:
         base = event.ids.base

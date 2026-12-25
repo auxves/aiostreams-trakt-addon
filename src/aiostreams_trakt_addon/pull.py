@@ -11,7 +11,6 @@ from typing import Any
 from urllib.parse import quote
 
 from . import mapping
-from .config import Config
 from .mapping import Ids, JsonDict
 from .store import Store
 from .trakt import NeedsReconnect, TraktClient, TraktError
@@ -36,16 +35,13 @@ def _entry_ids(entry: JsonDict, key: str) -> Ids:
 
 
 class PullService:
-    def __init__(self, config: Config, store: Store, client: TraktClient) -> None:
-        self._config = config
+    def __init__(self, store: Store, client: TraktClient) -> None:
         self._store = store
         self._client = client
 
     def pull_answer(self, viewer: str, since: str | None) -> JsonDict:
         row = self._store.get_viewer(viewer)
         if row is None or not row.access_token or row.needs_reconnect:
-            return {"version": "trakt:none", "items": []}
-        if not self._config.trakt_configured:
             return {"version": "trakt:none", "items": []}
         try:
             version = self._pull_version(viewer)

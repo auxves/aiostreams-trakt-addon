@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, unquote, urlparse
 
-from .config import Config
+from .config import PLACEHOLDER_INSTALL_KEY, Config
 from .manifest import build_manifest
 from .pull import PullService
 from .push import PushService
@@ -56,12 +56,13 @@ class App:
         self.client = TraktClient(config, self.store)
         self.writes = TraktWrites(self.store, self.client)
         self.push = PushService(self.store, self.writes)
-        self.pull = PullService(config, self.store, self.client)
+        self.pull = PullService(self.store, self.client)
         self.shape_checker = ShapeChecker(self.store, self.client)
         self._worker_stop = threading.Event()
         self._job_event = threading.Event()
         self.store.wake = self._job_event.set
         self._worker_thread: threading.Thread | None = None
+        self._shape_thread: threading.Thread | None = None
         self._configure_html: str | None = None
 
     @property
@@ -73,19 +74,28 @@ class App:
     def start_worker(self) -> None:
         self._worker_thread = threading.Thread(target=self._worker_loop, daemon=True)
         self._worker_thread.start()
+        self._shape_thread = threading.Thread(target=self._shape_loop, daemon=True)
+        self._shape_thread.start()
 
     def _worker_loop(self) -> None:
         while not self._worker_stop.is_set():
             try:
                 processed = self.push.process_due_jobs()
-                self.shape_checker.maybe_run(now_seconds())
             except Exception:
                 log.exception("worker pass failed")
                 processed = 0
             if processed:
                 continue
-            self._job_event.wait(timeout=min(self.config.worker_poll_seconds, 0.5))
+            self._job_event.wait(timeout=self.config.worker_poll_seconds)
             self._job_event.clear()
+
+    def _shape_loop(self) -> None:
+        while not self._worker_stop.is_set():
+            try:
+                self.shape_checker.maybe_run(now_seconds())
+            except Exception:
+                log.exception("shape check failed")
+            self._worker_stop.wait(timeout=5)
 
     def stop_worker(self) -> None:
         self._worker_stop.set()
@@ -93,6 +103,9 @@ class App:
         if self._worker_thread is not None:
             self._worker_thread.join(timeout=5)
             self._worker_thread = None
+        if self._shape_thread is not None:
+            self._shape_thread.join(timeout=5)
+            self._shape_thread = None
 
     def close(self) -> None:
         self.stop_worker()
@@ -186,8 +199,6 @@ class App:
         }
 
     def begin_connect(self, viewer: str) -> tuple[JsonDict | None, str | None]:
-        if not self.config.trakt_configured:
-            return None, "Trakt API credentials are not configured on this addon"
         self.store.ensure_viewer(viewer)
         pending = self.store.get_pending_device(viewer)
         if pending and pending.expires_at > now_seconds():
@@ -389,7 +400,6 @@ def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
                     {
                         "ok": True,
                         "status": "ok",
-                        "trakt_configured": config.trakt_configured,
                         "viewers_connected": app.store.connected_viewer_count(),
                         "deadJobs": counts.dead_jobs,
                         "needsReconnect": counts.needs_reconnect,
@@ -487,7 +497,7 @@ def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
             if not app.viewer_known(viewer):
                 self._send(204)
                 return
-            if not config.trakt_configured or not app.store.viewer_connected(viewer):
+            if not app.store.viewer_connected(viewer):
                 self._send(401, {"error": "viewer is not connected to Trakt"})
                 return
             event_id = event.get("id")
@@ -504,6 +514,11 @@ def run(config: Config) -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
     if not config.install_key:
         raise SystemExit("INSTALL_KEY is required")
+    if config.install_key == PLACEHOLDER_INSTALL_KEY:
+        raise SystemExit(
+            "INSTALL_KEY is still the docker-compose placeholder; "
+            "set it to a long random string"
+        )
     try:
         app = App(config)
     except (OSError, sqlite3.Error) as err:
@@ -518,11 +533,7 @@ def run(config: Config) -> None:
     app.start_worker()
     # Idle keep-alive connections would otherwise pin handler threads and block exit.
     server.daemon_threads = True
-    log.info(
-        "Trakt Addon for AIOStreams listening on port %s (trakt_configured=%s)",
-        config.port,
-        config.trakt_configured,
-    )
+    log.info("Trakt Addon for AIOStreams listening on port %s", config.port)
 
     def _shutdown(signum: int, _frame: Any) -> None:
         # server.shutdown() here would deadlock: serve_forever runs on this thread.

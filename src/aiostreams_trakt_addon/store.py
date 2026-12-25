@@ -8,6 +8,7 @@ import os
 import sqlite3
 import threading
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -42,7 +43,6 @@ CREATE TABLE IF NOT EXISTS seen_events (
     seen_at INTEGER NOT NULL,
     PRIMARY KEY (viewer, event_id)
 );
-CREATE INDEX IF NOT EXISTS seen_events_viewer ON seen_events (viewer);
 CREATE TABLE IF NOT EXISTS jobs (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     viewer TEXT NOT NULL,
@@ -56,7 +56,6 @@ CREATE TABLE IF NOT EXISTS jobs (
     dead_at INTEGER
 );
 CREATE INDEX IF NOT EXISTS jobs_due ON jobs (status, next_run_at);
-CREATE INDEX IF NOT EXISTS jobs_viewer ON jobs (viewer);
 CREATE TABLE IF NOT EXISTS ledger (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     viewer TEXT NOT NULL,
@@ -69,7 +68,6 @@ CREATE TABLE IF NOT EXISTS ledger (
     created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS ledger_item ON ledger (viewer, item_key);
-CREATE INDEX IF NOT EXISTS ledger_watched_at ON ledger (watched_at);
 CREATE TABLE IF NOT EXISTS pull_cache (
     viewer TEXT PRIMARY KEY,
     version TEXT NOT NULL,
@@ -273,6 +271,42 @@ def _payload_is_scrobble(payload: str) -> bool:
     return isinstance(parsed, dict) and is_scrobble(parsed)
 
 
+_EVENT_NAME_SQL = """
+CASE
+    WHEN json_valid(payload)
+        AND json_type(payload, '$.event') = 'text'
+        AND length(json_extract(payload, '$.event')) > 0
+    THEN json_extract(payload, '$.event')
+    ELSE 'unknown'
+END
+"""
+
+_PLAYED_SQL = """
+CASE json_type(payload, '$.played')
+    WHEN 'true' THEN 1
+    WHEN 'integer' THEN json_extract(payload, '$.played') != 0
+    WHEN 'real' THEN json_extract(payload, '$.played') != 0
+    WHEN 'text' THEN length(json_extract(payload, '$.played')) > 0
+    ELSE 0
+END
+"""
+
+_SCROBBLE_SQL = f"""
+(
+    json_valid(payload)
+    AND (
+        json_extract(payload, '$.event') IN ('start', 'pause')
+        OR (
+            json_extract(payload, '$.event') = 'stop'
+            AND NOT ({_PLAYED_SQL})
+        )
+    )
+)
+"""
+
+LAST_SEEN_THROTTLE_SECONDS = 300
+
+
 def now_seconds() -> int:
     return int(time.time())
 
@@ -288,6 +322,8 @@ class Store:
         self.wake: Any = None
         conn = self._conn()
         conn.executescript(SCHEMA)
+        for index in ("seen_events_viewer", "jobs_viewer", "ledger_watched_at"):
+            conn.execute(f"DROP INDEX IF EXISTS {index}")
         columns = {row["name"] for row in conn.execute("PRAGMA table_info(jobs)")}
         if "dead_at" not in columns:
             conn.execute("ALTER TABLE jobs ADD COLUMN dead_at INTEGER")
@@ -337,12 +373,10 @@ class Store:
 
     def health_counts(self) -> HealthCounts:
         conn = self._conn()
-        dead_rows = conn.execute(
-            "SELECT payload FROM jobs WHERE status = 'dead'"
-        ).fetchall()
-        dead = sum(
-            1 for row in dead_rows if not _payload_is_scrobble(str(row["payload"]))
-        )
+        dead = conn.execute(
+            "SELECT COUNT(*) AS n FROM jobs "
+            f"WHERE status = 'dead' AND NOT {_SCROBBLE_SQL}"
+        ).fetchone()
         pending = conn.execute(
             "SELECT COUNT(*) AS n FROM jobs WHERE status = 'pending'"
         ).fetchone()
@@ -350,52 +384,54 @@ class Store:
             "SELECT COUNT(*) AS n FROM viewers WHERE needs_reconnect = 1"
         ).fetchone()
         return HealthCounts(
-            dead_jobs=dead,
+            dead_jobs=int(dead["n"]),
             pending_jobs=int(pending["n"]),
             needs_reconnect=int(flagged["n"]),
         )
 
     def dead_job_stats(self) -> dict[str, DeadStats]:
-        conn = self._conn()
-        rows = conn.execute(
-            "SELECT viewer, payload, last_error, created_at, dead_at FROM jobs "
-            "WHERE status = 'dead' ORDER BY id"
-        ).fetchall()
-        stats: dict[str, DeadStats] = {}
-        for row in rows:
-            payload = str(row["payload"])
-            if _payload_is_scrobble(payload):
-                continue
-            viewer = str(row["viewer"])
-            previous = stats.get(viewer)
-            stats[viewer] = DeadStats(
-                count=previous.count + 1 if previous else 1,
-                last_at=_opt_int(row["dead_at"]) or _opt_int(row["created_at"]),
-                last_event=_job_event_name(payload),
-                last_error=row["last_error"],
-            )
-        return stats
-
-    def recent_dead_job(self) -> DeadJobInfo | None:
         rows = (
             self._conn()
             .execute(
-                "SELECT * FROM jobs WHERE status = 'dead' "
-                "ORDER BY COALESCE(dead_at, created_at) DESC, id DESC"
+                "SELECT j.viewer AS viewer, c.n AS n, j.last_error AS last_error, "
+                "COALESCE(j.dead_at, j.created_at) AS at, "
+                f"{_EVENT_NAME_SQL} AS event "
+                "FROM jobs j JOIN ("
+                "SELECT viewer, COUNT(*) AS n, MAX(id) AS max_id FROM jobs "
+                f"WHERE status = 'dead' AND NOT {_SCROBBLE_SQL} GROUP BY viewer"
+                ") c ON c.max_id = j.id"
             )
             .fetchall()
         )
-        for row in rows:
-            job = Job.from_row(row)
-            if _payload_is_scrobble(job.payload):
-                continue
-            return DeadJobInfo(
-                viewer=job.viewer,
-                event=_job_event_name(job.payload),
-                error=job.last_error,
-                at=job.dead_at or job.created_at,
+        return {
+            str(row["viewer"]): DeadStats(
+                count=int(row["n"]),
+                last_at=_opt_int(row["at"]),
+                last_event=str(row["event"]),
+                last_error=row["last_error"],
             )
-        return None
+            for row in rows
+        }
+
+    def recent_dead_job(self) -> DeadJobInfo | None:
+        row = (
+            self._conn()
+            .execute(
+                "SELECT viewer, last_error, COALESCE(dead_at, created_at) AS at, "
+                f"{_EVENT_NAME_SQL} AS event FROM jobs "
+                f"WHERE status = 'dead' AND NOT {_SCROBBLE_SQL} "
+                "ORDER BY COALESCE(dead_at, created_at) DESC, id DESC LIMIT 1"
+            )
+            .fetchone()
+        )
+        if row is None:
+            return None
+        return DeadJobInfo(
+            viewer=str(row["viewer"]),
+            event=str(row["event"]),
+            error=row["last_error"],
+            at=int(row["at"]),
+        )
 
     def viewer_connected(self, viewer: str) -> bool:
         row = self.get_viewer(viewer)
@@ -573,21 +609,27 @@ class Store:
             (attempts, next_run_at, error, job_id),
         )
 
-    def add_ledger(
+    def add_ledger_rows(
         self,
-        viewer: str,
-        item_key: str,
-        path_id: str,
-        kind: str,
-        season: int | None,
-        episode: int | None,
-        watched_at: int | None,
+        rows: Sequence[
+            tuple[str, str, str, str, int | None, int | None, int | None]
+        ],
     ) -> None:
-        self._write(
-            "INSERT INTO ledger (viewer, item_key, path_id, kind, season, episode, watched_at, "
-            "created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-            (viewer, item_key, path_id, kind, season, episode, watched_at, now_seconds()),
-        )
+        if not rows:
+            return
+        now = now_seconds()
+        with self._write_lock:
+            conn = self._conn()
+            try:
+                conn.executemany(
+                    "INSERT INTO ledger (viewer, item_key, path_id, kind, season, "
+                    "episode, watched_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    [(*row, now) for row in rows],
+                )
+                conn.commit()
+            except Exception:
+                conn.rollback()
+                raise
 
     def ledger_rows(self, viewer: str, item_key: str) -> list[LedgerRow]:
         rows = (
@@ -635,8 +677,9 @@ class Store:
         now = now_seconds()
         self._write(
             "INSERT INTO discovered_viewers (viewer, first_seen, last_seen) VALUES (?, ?, ?) "
-            "ON CONFLICT(viewer) DO UPDATE SET last_seen = excluded.last_seen",
-            (viewer, now, now),
+            "ON CONFLICT(viewer) DO UPDATE SET last_seen = excluded.last_seen "
+            "WHERE discovered_viewers.last_seen <= excluded.last_seen - ?",
+            (viewer, now, now, LAST_SEEN_THROTTLE_SECONDS),
         )
 
     def discovered_viewers(self) -> list[DiscoveredViewer]:

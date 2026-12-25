@@ -226,7 +226,6 @@ def test_config_defaults():
     assert cfg.port == 8787
     assert cfg.worker_poll_seconds == 0.5
     assert cfg.trakt_client_id == DEFAULT_TRAKT_CLIENT_ID
-    assert cfg.trakt_configured
     assert Config.from_env({"TRAKT_CLIENT_ID": ""}).trakt_client_id == DEFAULT_TRAKT_CLIENT_ID
     assert Config.from_env({"TRAKT_CLIENT_ID": "x"}).trakt_client_id == "x"
 
@@ -296,3 +295,126 @@ class PullCacheShapeTests(TrackerTestCase):
     def test_non_object_pull_cache_is_ignored(self):
         self.app.store.save_pull_cache("", "v1", ["not", "a", "dict"])
         self.assertIsNone(self.app.store.get_pull_cache(""))
+
+
+@pytest.mark.parametrize(
+    "env",
+    [
+        {"INSTALL_KEY": "replace-with-a-long-random-string"},
+        {"WORKER_POLL_SECONDS": "0"},
+        {"WORKER_POLL_SECONDS": "0.01"},
+        {"WORKER_POLL_SECONDS": "61"},
+    ],
+)
+def test_config_rejects_placeholder_key_and_bad_poll(env):
+    with pytest.raises(ConfigError):
+        Config.from_env(env)
+
+
+def test_config_accepts_poll_bounds():
+    assert Config.from_env({"WORKER_POLL_SECONDS": "0.05"}).worker_poll_seconds == 0.05
+    assert Config.from_env({"WORKER_POLL_SECONDS": "60"}).worker_poll_seconds == 60
+
+
+def test_run_refuses_placeholder_key():
+    from aiostreams_trakt_addon.server import run
+
+    with pytest.raises(SystemExit, match="placeholder"):
+        run(Config(install_key="replace-with-a-long-random-string"))
+
+
+class HardeningTests(TrackerTestCase):
+    def test_shape_checks_run_on_their_own_thread(self):
+        self.app.start_worker()
+        try:
+            self.assertIsNotNone(self.app._worker_thread)
+            self.assertIsNotNone(self.app._shape_thread)
+            self.assertIsNot(self.app._worker_thread, self.app._shape_thread)
+            self.assertTrue(self.app._shape_thread.is_alive())
+        finally:
+            self.app.stop_worker()
+        self.assertIsNone(self.app._shape_thread)
+
+    def test_ledger_rows_commit_atomically(self):
+        import sqlite3
+
+        rows = [
+            ("sam", "movie:tt1", "tt1", "movie", None, None, AT),
+            ("sam", None, "tt2", "movie", None, None, AT),
+        ]
+        with pytest.raises(sqlite3.IntegrityError):
+            self.app.store.add_ledger_rows(rows)
+        self.assertEqual(self.app.store.ledger_rows("sam", "movie:tt1"), [])
+
+    def test_last_seen_updates_are_throttled(self):
+        store = self.app.store
+        store.record_discovered_viewer("sam")
+        first = store.discovered_viewers()[0].last_seen
+        store._write(
+            "UPDATE discovered_viewers SET last_seen = ? WHERE viewer = 'sam'",
+            (first - 100,),
+        )
+        store.record_discovered_viewer("sam")
+        self.assertEqual(store.discovered_viewers()[0].last_seen, first - 100)
+        store._write(
+            "UPDATE discovered_viewers SET last_seen = ? WHERE viewer = 'sam'",
+            (first - 301,),
+        )
+        store.record_discovered_viewer("sam")
+        self.assertGreaterEqual(store.discovered_viewers()[0].last_seen, first)
+
+    def test_dead_job_reporting_excludes_scrobbles(self):
+        import json
+
+        store = self.app.store
+        payloads = [
+            ("sam", {"event": "rated"}),
+            ("sam", {"event": "start"}),
+            ("sam", {"event": "stop"}),
+            ("sam", {"event": "stop", "played": True}),
+            ("kim", {"event": "watched"}),
+            ("kim", None),
+        ]
+        for viewer, payload in payloads:
+            store._write(
+                "INSERT INTO jobs (viewer, payload, next_run_at, created_at, status,"
+                " last_error, dead_at) VALUES (?, ?, 0, 100, 'dead', 'err', 200)",
+                (viewer, json.dumps(payload) if payload else "not json"),
+            )
+        self.assertEqual(store.health_counts().dead_jobs, 4)
+        stats = store.dead_job_stats()
+        self.assertEqual(stats["sam"].count, 2)
+        self.assertEqual(stats["sam"].last_event, "stop")
+        self.assertEqual(stats["kim"].count, 2)
+        self.assertEqual(stats["kim"].last_event, "unknown")
+        recent = store.recent_dead_job()
+        self.assertIsNotNone(recent)
+        self.assertEqual(recent.viewer, "kim")
+
+    def test_unused_indexes_are_dropped_on_open(self):
+        import tempfile
+
+        from aiostreams_trakt_addon.store import Store
+
+        data_dir = tempfile.mkdtemp()
+        store = Store(data_dir)
+        for name, table, column in [
+            ("seen_events_viewer", "seen_events", "viewer"),
+            ("jobs_viewer", "jobs", "viewer"),
+            ("ledger_watched_at", "ledger", "watched_at"),
+        ]:
+            store._write(f"CREATE INDEX {name} ON {table} ({column})")
+        store.close()
+        reopened = Store(data_dir)
+        try:
+            names = {
+                row["name"]
+                for row in reopened._conn().execute(
+                    "SELECT name FROM sqlite_master WHERE type = 'index'"
+                )
+            }
+        finally:
+            reopened.close()
+        self.assertTrue(
+            names.isdisjoint({"seen_events_viewer", "jobs_viewer", "ledger_watched_at"})
+        )

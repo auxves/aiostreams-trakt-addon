@@ -1,7 +1,7 @@
 import sys
 
 from . import __version__
-from .config import Config
+from .config import Config, ConfigError
 from .server import run
 
 
@@ -10,7 +10,11 @@ def main(argv: list[str] | None = None) -> int:
     if "--version" in args or "-V" in args:
         print(__version__)
         return 0
-    run(Config.from_env())
+    try:
+        config = Config.from_env()
+    except ConfigError as err:
+        raise SystemExit(str(err)) from None
+    run(config)
     return 0
 
 

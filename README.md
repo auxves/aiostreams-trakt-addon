@@ -75,6 +75,7 @@ A _viewer_ corresponds to a user in your AIOStreams configuration. Each viewer c
 | `TRAKT_API_BASE`      | No       | `https://api.trakt.tv` | Override for the Trakt API URL          |
 | `DATA_DIR`            | No       | `./data`               | Data directory. Use persistent storage. |
 | `PORT`                | No       | `8787`                 | Listen port                             |
+| `WORKER_POLL_SECONDS` | No       | `0.5`                  | Seconds between worker passes (0.05-60) |
 
 To use your own Trakt API app instead of the built-in one, create it at [developer.trakt.tv/apps](https://developer.trakt.tv/apps) with Redirect URI `urn:ietf:wg:oauth:2.0:oob`, then set `TRAKT_CLIENT_ID` and, if Trakt issued one, `TRAKT_CLIENT_SECRET`.
 
@@ -86,7 +87,7 @@ To use your own Trakt API app instead of the built-in one, create it at [develop
 curl http://your-host:8787/healthz
 ```
 
-`trakt_configured` should be `true` and `viewers_connected` at least `1`. With Docker, `docker compose logs -f` shows the logs.
+`viewers_connected` should be at least `1`. With Docker, `docker compose logs -f` shows the logs.
 
 **A viewer needs to reconnect.** Trakt tokens can expire or be revoked. Open the configure page and connect again. Temporary outages and rate limits don't require this, as the addon retries on its own.
 
