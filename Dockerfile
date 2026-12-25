@@ -19,7 +19,6 @@ RUN uv sync --no-dev --locked
 
 FROM debian:bookworm-slim
 
-COPY --from=builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 COPY --from=builder /python /python
 COPY --from=builder /app /app
 
