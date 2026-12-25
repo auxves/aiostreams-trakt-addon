@@ -442,6 +442,18 @@ def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
                 else:
                     self._send(200, result)
                 return
+            if rest == ["connect", "disconnect"]:
+                try:
+                    body = self._read_json()
+                except ValueError:
+                    self._send(400, {"error": "invalid json"})
+                    return
+                viewer = str(body.get("viewer") or "")
+                if app.store.disconnect_viewer(viewer):
+                    self._send(200, {"disconnected": viewer})
+                else:
+                    self._send(404, {"error": "unknown viewer"})
+                return
             if rest == ["dead-jobs", "dismiss"]:
                 dismissed = app.store.dismiss_dead_jobs()
                 if dismissed:

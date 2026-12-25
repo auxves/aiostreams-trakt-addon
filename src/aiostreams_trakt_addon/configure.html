@@ -82,8 +82,8 @@
       .at-viewer-row {
         display: flex;
         align-items: center;
-        justify-content: space-between;
-        gap: 12px;
+        column-gap: 8px;
+        row-gap: 0;
         width: 100%;
         padding: 12px 14px;
         text-align: left;
@@ -112,6 +112,8 @@
         box-shadow: 0 0 0 1px rgba(237, 28, 36, 0.45);
       }
       .at-viewer-main {
+        flex: 1;
+        min-width: 0;
         min-width: 0;
       }
       .at-viewer-name {
@@ -348,6 +350,131 @@
           padding: 3px 9px;
         }
       }
+      .at-disconnect-x {
+        flex: none;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 26px;
+        height: 26px;
+        padding: 0 0 1px;
+        font: inherit;
+        font-size: 0.8rem;
+        line-height: 1;
+        color: var(--muted);
+        background: rgba(255, 255, 255, 0.04);
+        border: 1px solid var(--border);
+        border-radius: 999px;
+        cursor: pointer;
+        transition:
+          color 0.15s ease,
+          border-color 0.15s ease,
+          background 0.15s ease,
+          transform 0.15s ease;
+      }
+      .at-disconnect-x:hover,
+      .at-disconnect-x:focus-visible {
+        color: #ff8a8e;
+        border-color: #5a2b2e;
+        background: rgba(237, 28, 36, 0.08);
+        transform: scale(1.08);
+      }
+      .at-pill {
+        transition:
+          color 0.2s ease,
+          border-color 0.2s ease,
+          background 0.2s ease;
+      }
+      .at-confirm {
+        flex-basis: 100%;
+        display: grid;
+        grid-template-rows: 0fr;
+        opacity: 0;
+        transition:
+          grid-template-rows 0.2s ease,
+          opacity 0.2s ease;
+      }
+      .at-confirm.at-open {
+        grid-template-rows: 1fr;
+        opacity: 1;
+      }
+      .at-confirm-inner {
+        overflow: hidden;
+        min-height: 0;
+      }
+      .at-confirm-row {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        margin-top: 0;
+        padding-top: 0;
+        border-top: 1px solid transparent;
+        font-size: 0.85rem;
+        color: var(--muted);
+        transition:
+          margin-top 0.2s ease,
+          padding-top 0.2s ease,
+          border-color 0.2s ease;
+      }
+      .at-confirm.at-open .at-confirm-row {
+        margin-top: 6px;
+        padding-top: 8px;
+        border-top-color: var(--border);
+      }
+      .at-confirm-text {
+        flex: 1;
+      }
+      .at-confirm-cancel,
+      .at-confirm-yes {
+        padding: 6px 14px;
+        font: inherit;
+        font-size: 0.82rem;
+        font-weight: 600;
+        border-radius: 8px;
+        cursor: pointer;
+        transition:
+          background 0.15s ease,
+          border-color 0.15s ease,
+          color 0.15s ease;
+      }
+      .at-confirm-cancel {
+        color: var(--muted);
+        background: transparent;
+        border: 1px solid var(--border);
+      }
+      .at-confirm-cancel:hover,
+      .at-confirm-cancel:focus-visible {
+        color: var(--text);
+        border-color: var(--border-hover);
+      }
+      .at-confirm-yes {
+        color: #fff;
+        background: var(--accent);
+        border: 0;
+      }
+      .at-confirm-yes:hover,
+      .at-confirm-yes:focus-visible {
+        background: var(--accent-dark);
+      }
+      .at-confirm-yes:disabled {
+        opacity: 0.6;
+        cursor: default;
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .at-viewer-row,
+        .at-pill,
+        .at-disconnect-x,
+        .at-confirm,
+        .at-confirm-row,
+        .at-confirm-cancel,
+        .at-confirm-yes {
+          transition: none;
+        }
+        .at-disconnect-x:hover,
+        .at-disconnect-x:focus-visible {
+          transform: none;
+        }
+      }
     </style>
   </head>
   <body>
@@ -421,7 +548,7 @@
       }
 
       function showText(text, cls) {
-        setOut(text, cls === "at-error" ? "error" : "");
+        setOut(text, cls === "at-error" ? "error" : cls === "at-success" ? "success" : "");
       }
 
       function showConnected(who) {
@@ -500,10 +627,49 @@
         return pill;
       }
 
+      function buildConfirm(entry) {
+        const confirm = document.createElement("div");
+        confirm.className = "at-confirm";
+        const confirmInner = document.createElement("div");
+        confirmInner.className = "at-confirm-inner";
+        const confirmRow = document.createElement("div");
+        confirmRow.className = "at-confirm-row";
+        const confirmText = document.createElement("span");
+        confirmText.className = "at-confirm-text";
+        const strong = document.createElement("strong");
+        strong.textContent = entry.name;
+        strong.style.color = "var(--text)";
+        confirmText.append(
+          document.createTextNode("Disconnect "),
+          strong,
+          document.createTextNode("? Sync pauses until they connect again."),
+        );
+        const cancel = document.createElement("button");
+        cancel.type = "button";
+        cancel.className = "at-confirm-cancel";
+        cancel.textContent = "Cancel";
+        const yes = document.createElement("button");
+        yes.type = "button";
+        yes.className = "at-confirm-yes";
+        yes.textContent = "Disconnect";
+        cancel.addEventListener("click", (event) => {
+          event.stopPropagation();
+          confirm.classList.remove("at-open");
+        });
+        yes.addEventListener("click", (event) => {
+          event.stopPropagation();
+          confirmDisconnect(entry, yes);
+        });
+        confirmRow.append(confirmText, yes, cancel);
+        confirmInner.append(confirmRow);
+        confirm.append(confirmInner);
+        return confirm;
+      }
+
       function makeRow(entry) {
-        const row = document.createElement("button");
-        row.type = "button";
+        const row = document.createElement("div");
         row.className = "at-viewer-row";
+        row.style.flexWrap = "wrap";
         row.dataset.viewer = entry.id;
         row.setAttribute("role", "option");
         const main = document.createElement("span");
@@ -516,6 +682,31 @@
         sub.textContent = entry.sub;
         main.append(name, sub);
         row.append(main, makePill(entry));
+        if (entry.connected || entry.needsReconnect) {
+          const x = document.createElement("button");
+          x.type = "button";
+          x.className = "at-disconnect-x";
+          x.textContent = "\u2715";
+          x.title = "Disconnect";
+          x.setAttribute(
+            "aria-label",
+            "Disconnect " + (entry.id || "configuration owner"),
+          );
+          let confirm = null;
+          x.addEventListener("click", (event) => {
+            event.stopPropagation();
+            if (!confirm) {
+              confirm = buildConfirm(entry);
+              row.append(confirm);
+              requestAnimationFrame(() =>
+                confirm.classList.add("at-open"),
+              );
+            } else {
+              confirm.classList.toggle("at-open");
+            }
+          });
+          row.append(x);
+        }
         row.addEventListener("click", () => pickViewer(entry.id));
         return row;
       }
@@ -885,6 +1076,25 @@
         const code = typeof data.user_code === "string" ? data.user_code : "";
         schedulePoll(3000);
         showPending(url, code);
+      }
+
+      async function confirmDisconnect(entry, yes) {
+        yes.disabled = true;
+        try {
+          const res = await fetch("connect/disconnect", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ viewer: entry.id }),
+          });
+          if (!res.ok) throw new Error("bad status " + res.status);
+        } catch (e) {
+          yes.disabled = false;
+          showText("Could not disconnect. Try again.", "at-error");
+          return;
+        }
+        if (viewer === entry.id) stopPolling();
+        showText("Disconnected " + entry.name + ".", "at-success");
+        loadViewers();
       }
 
       btn.addEventListener("click", startConnect);
