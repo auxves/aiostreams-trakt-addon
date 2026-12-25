@@ -66,6 +66,8 @@ class TraktWrites:
             return
         at = event.at if event.at is not None else now_seconds()
         watched_at = mapping.unix_to_iso(at)
+        row = self._store.get_viewer(viewer)
+        slug = row.slug if row else None
         if event.scope == "movie":
             item_key = f"movie:{base}"
             if self._recently_played(viewer, item_key, at):
@@ -73,7 +75,7 @@ class TraktWrites:
                 return
             body: JsonDict = {"movies": [{"ids": event.ids.trakt, "watched_at": watched_at}]}
             self._client.call(viewer, "POST", "/sync/history", body)
-            self._store.add_ledger(viewer, item_key, base, "movie", None, None, at)
+            self._store.add_ledger(viewer, item_key, base, "movie", None, None, at, slug=slug)
             return
         seasons: dict[int, list[JsonDict]] = {}
         written: list[Target] = []
@@ -106,6 +108,7 @@ class TraktWrites:
                 target.season,
                 target.episode,
                 at,
+                slug=slug,
             )
 
     def history_remove(self, viewer: str, event: Event, targets: Sequence[Target]) -> None:
