@@ -2,6 +2,9 @@
 
 A [Trakt](https://trakt.tv) addon for [AIOStreams](https://github.com/Viren070/AIOStreams). It scrobbles what you play and syncs watched history, watchlist and ratings in both directions, so AIOStreams and Trakt agree on what you've seen.
 
+> [!NOTE]
+> AIOStreams Trakt Addon uses Trakt but is not endorsed or certified by Trakt
+
 ## What syncs
 
 - Playback (start, pause, stop and position), with resume points coming back from Trakt
@@ -24,7 +27,7 @@ Unmarking a title as watched only removes plays that this addon recorded. If Tra
 
 ### 1. Create a Trakt API app
 
-On trakt.tv, go to **Settings → Your API Apps** and create an app. When the form asks for a Redirect URI, enter `urn:ietf:wg:oauth:2.0:oob`.
+Go to [developer.trakt.tv/apps](https://developer.trakt.tv/apps) and create an app. When the form asks for a Redirect URI, enter `urn:ietf:wg:oauth:2.0:oob`.
 
 Copy the client ID, and the client secret if Trakt issued one.
 
