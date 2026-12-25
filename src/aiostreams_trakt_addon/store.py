@@ -60,6 +60,7 @@ CREATE INDEX IF NOT EXISTS jobs_viewer ON jobs (viewer);
 CREATE TABLE IF NOT EXISTS ledger (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     viewer TEXT NOT NULL,
+    slug TEXT,
     item_key TEXT NOT NULL,
     path_id TEXT NOT NULL,
     kind TEXT NOT NULL,
@@ -180,6 +181,7 @@ class Job:
 class LedgerRow:
     id: int
     viewer: str
+    slug: str | None
     item_key: str
     path_id: str
     kind: str
@@ -193,6 +195,7 @@ class LedgerRow:
         return cls(
             id=_int_or_zero(row["id"]),
             viewer=str(row["viewer"]),
+            slug=row["slug"],
             item_key=str(row["item_key"]),
             path_id=str(row["path_id"]),
             kind=str(row["kind"]),
@@ -285,13 +288,31 @@ class Store:
         self._path = os.path.join(data_dir, "tracker.sqlite3")
         self._local = threading.local()
         self._write_lock = threading.Lock()
+        self._viewer_locks: dict[str, threading.RLock] = {}
+        self._viewer_locks_guard = threading.Lock()
         self.wake: Any = None
         conn = self._conn()
         conn.executescript(SCHEMA)
         columns = {row["name"] for row in conn.execute("PRAGMA table_info(jobs)")}
         if "dead_at" not in columns:
             conn.execute("ALTER TABLE jobs ADD COLUMN dead_at INTEGER")
+        ledger_columns = {row["name"] for row in conn.execute("PRAGMA table_info(ledger)")}
+        if "slug" not in ledger_columns:
+            conn.execute("ALTER TABLE ledger ADD COLUMN slug TEXT")
+        conn.execute(
+            "UPDATE ledger SET slug = (SELECT slug FROM viewers "
+            "WHERE viewers.viewer = ledger.viewer) WHERE slug IS NULL"
+        )
         conn.commit()
+
+    def viewer_lock(self, viewer: str) -> threading.RLock:
+        """Per-viewer lock serializing token lifecycle: refresh, connect, disconnect."""
+        with self._viewer_locks_guard:
+            lock = self._viewer_locks.get(viewer)
+            if lock is None:
+                lock = threading.RLock()
+                self._viewer_locks[viewer] = lock
+            return lock
 
     def _notify(self) -> None:
         if self.wake is not None:
@@ -413,21 +434,35 @@ class Store:
         return int(row["n"])
 
     def save_tokens(
-        self, viewer: str, access_token: str, refresh_token: str, expires_at: int
-    ) -> None:
+        self,
+        viewer: str,
+        access_token: str,
+        refresh_token: str,
+        expires_at: int,
+        expected_refresh_token: str | None = None,
+    ) -> bool:
         row = self.get_viewer(viewer)
         was_flagged = bool(row and row.needs_reconnect)
-        self._write(
+        sql = (
             "UPDATE viewers SET access_token = ?, refresh_token = ?, expires_at = ?, "
-            "needs_reconnect = 0 WHERE viewer = ?",
-            (access_token, refresh_token, expires_at, viewer),
+            "needs_reconnect = 0 WHERE viewer = ?"
         )
+        params: tuple[Any, ...] = (access_token, refresh_token, expires_at, viewer)
+        if expected_refresh_token is not None:
+            # Refresh path: a disconnect or newer save since the read wins.
+            sql += " AND refresh_token = ?"
+            params = (*params, expected_refresh_token)
+        cursor = self._write(sql, params)
+        if cursor.rowcount == 0:
+            return False
         if was_flagged:
             log.info("viewer reconnected viewer=%s", viewer)
+        return True
 
     def save_identity(self, viewer: str, username: str | None, slug: str | None) -> None:
         self._write(
-            "UPDATE viewers SET username = ?, slug = ? WHERE viewer = ?",
+            "UPDATE viewers SET username = ?, slug = ? "
+            "WHERE viewer = ? AND access_token IS NOT NULL",
             (username, slug, viewer),
         )
 
@@ -468,18 +503,42 @@ class Store:
             (now_seconds(), viewer),
         )
 
+    def drop_account_state(self, viewer: str) -> None:
+        """Drop queued jobs and pull cache; ledger and seen events stay."""
+        with self._write_lock:
+            conn = self._conn()
+            conn.execute(
+                "DELETE FROM jobs WHERE viewer = ? AND status != 'dead'", (viewer,)
+            )
+            conn.execute("DELETE FROM pull_cache WHERE viewer = ?", (viewer,))
+            conn.commit()
+
     def disconnect_viewer(self, viewer: str) -> bool:
-        if self.get_viewer(viewer) is None:
-            return False
-        self._write(
-            "UPDATE viewers SET access_token = NULL, refresh_token = NULL, "
-            "username = NULL, slug = NULL, expires_at = 0, needs_reconnect = 0 "
-            "WHERE viewer = ?",
-            (viewer,),
-        )
-        self.clear_pending_device(viewer)
-        log.info("viewer disconnected viewer=%s", viewer)
-        return True
+        with self.viewer_lock(viewer):
+            row = self.get_viewer(viewer)
+            if row is None:
+                return False
+            with self._write_lock:
+                conn = self._conn()
+                if row.slug:
+                    conn.execute(
+                        "UPDATE ledger SET slug = ? WHERE viewer = ? AND slug IS NULL",
+                        (row.slug, viewer),
+                    )
+                conn.execute(
+                    "DELETE FROM jobs WHERE viewer = ? AND status != 'dead'", (viewer,)
+                )
+                conn.execute("DELETE FROM pull_cache WHERE viewer = ?", (viewer,))
+                conn.execute("DELETE FROM pending_devices WHERE viewer = ?", (viewer,))
+                conn.execute(
+                    "UPDATE viewers SET access_token = NULL, refresh_token = NULL, "
+                    "username = NULL, slug = NULL, expires_at = 0, needs_reconnect = 0 "
+                    "WHERE viewer = ?",
+                    (viewer,),
+                )
+                conn.commit()
+            log.info("viewer disconnected viewer=%s", viewer)
+            return True
 
     def clear_pending_device(self, viewer: str) -> None:
         self._write("DELETE FROM pending_devices WHERE viewer = ?", (viewer,))
@@ -582,19 +641,35 @@ class Store:
         season: int | None,
         episode: int | None,
         watched_at: int | None,
+        slug: str | None = None,
     ) -> None:
         self._write(
-            "INSERT INTO ledger (viewer, item_key, path_id, kind, season, episode, watched_at, "
-            "created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-            (viewer, item_key, path_id, kind, season, episode, watched_at, now_seconds()),
+            "INSERT INTO ledger (viewer, slug, item_key, path_id, kind, season, episode, "
+            "watched_at, created_at) VALUES (?, COALESCE(?, (SELECT slug FROM viewers "
+            "WHERE viewer = ?)), ?, ?, ?, ?, ?, ?, ?)",
+            (
+                viewer,
+                slug,
+                viewer,
+                item_key,
+                path_id,
+                kind,
+                season,
+                episode,
+                watched_at,
+                now_seconds(),
+            ),
         )
 
     def ledger_rows(self, viewer: str, item_key: str) -> list[LedgerRow]:
+        # Only the connected account's rows; NULL slug is pre-stamp legacy.
         rows = (
             self._conn()
             .execute(
-                "SELECT * FROM ledger WHERE viewer = ? AND item_key = ? ORDER BY watched_at",
-                (viewer, item_key),
+                "SELECT * FROM ledger WHERE viewer = ? AND item_key = ? "
+                "AND (slug IS NULL OR slug IS (SELECT slug FROM viewers WHERE viewer = ?)) "
+                "ORDER BY watched_at",
+                (viewer, item_key, viewer),
             )
             .fetchall()
         )
@@ -627,8 +702,9 @@ class Store:
     def save_pull_cache(self, viewer: str, version: str, blocks: JsonDict) -> None:
         self._write(
             "INSERT OR REPLACE INTO pull_cache (viewer, version, blocks, updated_at) "
-            "VALUES (?, ?, ?, ?)",
-            (viewer, version, json.dumps(blocks), now_seconds()),
+            "SELECT ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM viewers "
+            "WHERE viewer = ? AND access_token IS NOT NULL)",
+            (viewer, version, json.dumps(blocks), now_seconds(), viewer),
         )
 
     def record_discovered_viewer(self, viewer: str) -> None:

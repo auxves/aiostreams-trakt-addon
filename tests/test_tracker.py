@@ -17,6 +17,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 from aiostreams_trakt_addon.config import Config
 from aiostreams_trakt_addon.mapping import unix_to_iso
 from aiostreams_trakt_addon.server import App, make_handler, run
+from aiostreams_trakt_addon.store import Store
 from aiostreams_trakt_addon.trakt import NeedsReconnect
 from tests.fake_trakt import FakeTrakt
 
@@ -804,6 +805,209 @@ class ConnectTests(TrackerTestCase):
         finally:
             server.shutdown()
             server.server_close()
+
+
+class AccountLifecycleTests(TrackerTestCase):
+    def reconnect(self, viewer, username, slug):
+        self.fake.username = username
+        self.fake.slug = slug
+        self.fake.device_approved = True
+        status, _body = http("POST", f"{self.base}/connect/start", {"viewer": viewer})
+        self.assertEqual(status, 200)
+        _status, body = http("GET", f"{self.base}/connect/status?viewer={viewer}")
+        self.assertEqual(body["status"], "connected")
+        self.assertEqual(self.app.store.get_viewer(viewer).slug, slug)
+
+    def ledger_count(self, viewer):
+        row = self.app.store._conn().execute(
+            "SELECT COUNT(*) AS n FROM ledger WHERE viewer = ?", (viewer,)
+        ).fetchone()
+        return row["n"]
+
+    def test_disconnect_drops_queued_jobs_and_pull_cache(self):
+        self.connect_viewer("sam")
+        self.push(self.played_movie(), viewer="sam", type_="movie", path_id="tt0111161")
+        self.app.store.enqueue_event("sam", "dead|1", self.played_movie(event_id="dead|1"))
+        dead_id = self.app.store._conn().execute(
+            "SELECT MAX(id) AS id FROM jobs"
+        ).fetchone()["id"]
+        self.app.store.kill_job(dead_id, "boom")
+        self.app.store.save_pull_cache("sam", "v1", {"watched": []})
+        self.app.store.add_ledger("sam", "movie:tt0111161", "tt0111161", "movie", None, None, AT)
+        self.assertTrue(self.app.store.disconnect_viewer("sam"))
+        self.assertEqual(self.job_statuses(), ["dead"])
+        self.assertIsNone(self.app.store.get_pull_cache("sam"))
+        seen = self.app.store._conn().execute(
+            "SELECT COUNT(*) AS n FROM seen_events WHERE viewer = 'sam'"
+        ).fetchone()["n"]
+        self.assertEqual(seen, 1)
+        self.assertEqual(self.ledger_count("sam"), 1)
+        self.assertEqual(self.app.store.ledger_rows("sam", "movie:tt0111161"), [])
+
+    def test_account_switch_isolation(self):
+        self.connect_viewer("sam")
+        self.push(self.played_movie(), viewer="sam", type_="movie", path_id="tt0111161")
+        self.process()
+        self.assertEqual(len(self.fake.history), 1)
+        rows = self.app.store.ledger_rows("sam", "movie:tt0111161")
+        self.assertEqual([r.slug for r in rows], ["testuser"])
+        self.app.store.disconnect_viewer("sam")
+        self.reconnect("sam", "otheruser", "otheruser")
+        unplayed = self.played_movie(at=AT + 5000, event_id="m|unplayed|other")
+        unplayed["event"] = "unplayed"
+        self.push(unplayed, viewer="sam", type_="movie", path_id="tt0111161")
+        self.process()
+        self.assertEqual(self.fake.calls_to("POST", "/sync/history/remove"), [])
+        self.assertEqual(self.ledger_count("sam"), 1)
+        # Prior account's play does not dedupe the new account's play.
+        self.push(
+            self.played_movie(event_id="m|played|other"),
+            viewer="sam",
+            type_="movie",
+            path_id="tt0111161",
+        )
+        self.process()
+        self.assertEqual(len(self.fake.calls_to("POST", "/sync/history")), 2)
+        self.app.store.disconnect_viewer("sam")
+        self.reconnect("sam", "testuser", "testuser")
+        unplayed = self.played_movie(at=AT + 9000, event_id="m|unplayed|back")
+        unplayed["event"] = "unplayed"
+        self.push(unplayed, viewer="sam", type_="movie", path_id="tt0111161")
+        self.process()
+        removes = self.fake.calls_to("POST", "/sync/history/remove")
+        self.assertEqual(len(removes), 1)
+        self.assertEqual(len(removes[0]["body"]["movies"]), 1)
+        self.assertEqual(removes[0]["body"]["movies"][0]["watched_at"], unix_to_iso(AT))
+
+    def test_same_account_reconnect_keeps_unmark(self):
+        self.connect_viewer("sam")
+        self.push(self.played_movie(), viewer="sam", type_="movie", path_id="tt0111161")
+        self.process()
+        self.app.store.disconnect_viewer("sam")
+        self.reconnect("sam", "testuser", "testuser")
+        unplayed = self.played_movie(at=AT + 5000, event_id="m|unplayed|same")
+        unplayed["event"] = "unplayed"
+        self.push(unplayed, viewer="sam", type_="movie", path_id="tt0111161")
+        self.process()
+        self.assertEqual(len(self.fake.calls_to("POST", "/sync/history/remove")), 1)
+        self.assertEqual(self.app.store.ledger_rows("sam", "movie:tt0111161"), [])
+
+    def test_slug_change_without_disconnect_drops_queue_and_cache(self):
+        self.connect_viewer("sam")
+        self.push(self.played_movie(), viewer="sam", type_="movie", path_id="tt0111161")
+        self.app.store.save_pull_cache("sam", "v1", {"watched": []})
+        self.reconnect("sam", "otheruser", "otheruser")
+        self.assertEqual(self.job_statuses(), [])
+        self.assertIsNone(self.app.store.get_pull_cache("sam"))
+
+    def test_disconnect_during_refresh_does_not_resurrect(self):
+        self.connect_viewer("sam", expires=int(time.time()) - 10)
+        self.fake.refresh_delay = 0.5
+        refreshed = []
+        refresher = threading.Thread(
+            target=lambda: refreshed.append(self.app.client.refresh("sam")), daemon=True
+        )
+        refresher.start()
+        deadline = time.time() + 5
+        while not self.fake.calls_to("POST", "/oauth/token"):
+            self.assertLess(time.time(), deadline)
+            time.sleep(0.01)
+        disconnecter = threading.Thread(
+            target=lambda: self.app.store.disconnect_viewer("sam"), daemon=True
+        )
+        disconnecter.start()
+        refresher.join(10)
+        disconnecter.join(10)
+        self.assertFalse(refresher.is_alive())
+        self.assertFalse(disconnecter.is_alive())
+        row = self.app.store.get_viewer("sam")
+        self.assertIsNone(row.access_token)
+        self.assertIsNone(row.refresh_token)
+        self.assertIsNone(row.slug)
+        self.assertFalse(row.needs_reconnect)
+        saved = self.app.store.save_tokens(
+            "sam", "atX", "rtX", int(time.time()) + 3600, expected_refresh_token="rt1"
+        )
+        self.assertFalse(saved)
+        self.assertIsNone(self.app.store.get_viewer("sam").access_token)
+
+    def test_disconnect_during_pending_completion(self):
+        http("POST", f"{self.base}/connect/start", {"viewer": "sam"})
+        self.fake.device_approved = True
+        entered = threading.Event()
+        release = threading.Event()
+        original = self.app.client.device_token
+
+        def blocking(device_code):
+            entered.set()
+            release.wait(10)
+            return original(device_code)
+
+        self.app.client.device_token = blocking
+        results = []
+        try:
+            poller = threading.Thread(
+                target=lambda: results.append(self.app.connect_status("sam")), daemon=True
+            )
+            poller.start()
+            self.assertTrue(entered.wait(5))
+            disconnecter = threading.Thread(
+                target=lambda: self.app.store.disconnect_viewer("sam"), daemon=True
+            )
+            disconnecter.start()
+            release.set()
+            poller.join(10)
+            disconnecter.join(10)
+        finally:
+            self.app.client.device_token = original
+        self.assertFalse(poller.is_alive())
+        self.assertFalse(disconnecter.is_alive())
+        row = self.app.store.get_viewer("sam")
+        self.assertIsNone(row.access_token)
+        self.assertIsNone(row.refresh_token)
+        self.assertIsNone(self.app.store.get_pending_device("sam"))
+
+    def test_concurrent_status_polls_both_connected(self):
+        http("POST", f"{self.base}/connect/start", {"viewer": "sam"})
+        self.fake.device_approved = True
+        barrier = threading.Barrier(2)
+        results = []
+        errors = []
+
+        def poll():
+            try:
+                barrier.wait(5)
+                results.append(self.app.connect_status("sam"))
+            except Exception as err:
+                errors.append(err)
+
+        threads = [threading.Thread(target=poll, daemon=True) for _ in range(2)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(10)
+        self.assertEqual(errors, [])
+        self.assertEqual([r["status"] for r in results], ["connected", "connected"])
+        self.assertEqual(len(self.fake.calls_to("POST", "/oauth/device/token")), 1)
+        self.assertEqual(self.app.store.get_viewer("sam").access_token, "at1")
+
+    def test_ledger_slug_migration_backfills_from_viewer(self):
+        data_dir = tempfile.mkdtemp()
+        store = Store(data_dir)
+        store.ensure_viewer("sam")
+        store.save_tokens("sam", "at1", "rt1", int(time.time()) + 3600)
+        store.save_identity("sam", "testuser", "testuser")
+        store.add_ledger("sam", "movie:tt0111161", "tt0111161", "movie", None, None, AT)
+        conn = store._conn()
+        conn.execute("ALTER TABLE ledger DROP COLUMN slug")
+        conn.commit()
+        store.close()
+        reopened = Store(data_dir)
+        try:
+            rows = reopened.ledger_rows("sam", "movie:tt0111161")
+            self.assertEqual([r.slug for r in rows], ["testuser"])
+        finally:
+            reopened.close()
 
 
 class SecurityTests(TrackerTestCase):

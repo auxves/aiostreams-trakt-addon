@@ -186,6 +186,10 @@ class App:
         }
 
     def begin_connect(self, viewer: str) -> tuple[JsonDict | None, str | None]:
+        with self.store.viewer_lock(viewer):
+            return self._begin_connect(viewer)
+
+    def _begin_connect(self, viewer: str) -> tuple[JsonDict | None, str | None]:
         if not self.config.trakt_configured:
             return None, "Trakt API credentials are not configured on this addon"
         self.store.ensure_viewer(viewer)
@@ -223,6 +227,10 @@ class App:
         }, None
 
     def connect_status(self, viewer: str) -> JsonDict:
+        with self.store.viewer_lock(viewer):
+            return self._connect_status(viewer)
+
+    def _connect_status(self, viewer: str) -> JsonDict:
         pending = self.store.get_pending_device(viewer)
         if pending is None:
             row = self.store.get_viewer(viewer)
@@ -251,6 +259,14 @@ class App:
             return {"status": "expired"}
         if not isinstance(data, dict):
             return {"status": "pending"}
+        current = self.store.get_pending_device(viewer)
+        if current is None or current.device_code != pending.device_code:
+            row = self.store.get_viewer(viewer)
+            if row and row.access_token and not row.needs_reconnect:
+                return {"status": "connected", "username": row.username}
+            return {"status": "expired"}
+        previous = self.store.get_viewer(viewer)
+        previous_slug = previous.slug if previous else None
         try:
             self.client.save_device_tokens(viewer, data)
         except TraktError as err:
@@ -260,6 +276,8 @@ class App:
         try:
             username, slug = self.client.identity(viewer)
             self.store.save_identity(viewer, username, slug)
+            if previous_slug and slug and slug != previous_slug:
+                self.store.drop_account_state(viewer)
         except Exception:
             log.exception("could not read Trakt identity for viewer %s", viewer)
         row = self.store.get_viewer(viewer)

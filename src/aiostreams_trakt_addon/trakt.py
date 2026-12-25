@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import logging
-import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
@@ -46,8 +45,6 @@ class TraktClient:
     def __init__(self, config: Config, store: Store) -> None:
         self._config = config
         self._store = store
-        self._refresh_locks: dict[str, threading.Lock] = {}
-        self._refresh_locks_guard = threading.Lock()
         self._http = httpx.Client(
             base_url=config.trakt_api_base,
             timeout=REQUEST_TIMEOUT_SECONDS,
@@ -123,22 +120,15 @@ class TraktClient:
             {"code": device_code, **self._client_auth()},
         )
 
-    def _refresh_lock(self, viewer: str) -> threading.Lock:
-        with self._refresh_locks_guard:
-            lock = self._refresh_locks.get(viewer)
-            if lock is None:
-                lock = threading.Lock()
-                self._refresh_locks[viewer] = lock
-            return lock
-
     def _is_invalid_grant(self, err: TraktError) -> bool:
         return err.status in (400, 401)
 
     def refresh(self, viewer: str, force: bool = False) -> str:
-        with self._refresh_lock(viewer):
+        with self._store.viewer_lock(viewer):
             row = self._store.get_viewer(viewer)
             if row is None or not row.refresh_token:
-                self._store.mark_needs_reconnect(viewer)
+                if row is not None and row.access_token:
+                    self._store.mark_needs_reconnect(viewer)
                 raise NeedsReconnect(f"viewer {viewer!r} has no refresh token")
             fresh = row.expires_at > int(time.time()) + REFRESH_SKEW_SECONDS
             if not force and row.access_token and fresh:
@@ -161,9 +151,11 @@ class TraktClient:
                 raise
             if not isinstance(data, dict):
                 raise TraktError(0, "Trakt token refresh returned non-JSON body")
-            return self._persist_tokens(viewer, data)
+            return self._persist_tokens(viewer, data, expected_refresh_token=row.refresh_token)
 
-    def _persist_tokens(self, viewer: str, data: JsonDict) -> str:
+    def _persist_tokens(
+        self, viewer: str, data: JsonDict, expected_refresh_token: str | None = None
+    ) -> str:
         try:
             access_token: str = data["access_token"]
             refresh_token: str = data["refresh_token"]
@@ -175,7 +167,15 @@ class TraktClient:
             created_at = int(created)
         except (TypeError, ValueError):
             created_at = int(time.time())
-        self._store.save_tokens(viewer, access_token, refresh_token, created_at + expires_in)
+        saved = self._store.save_tokens(
+            viewer,
+            access_token,
+            refresh_token,
+            created_at + expires_in,
+            expected_refresh_token=expected_refresh_token,
+        )
+        if not saved:
+            raise NeedsReconnect(f"viewer {viewer!r} disconnected during token refresh")
         return access_token
 
     def save_device_tokens(self, viewer: str, data: JsonDict) -> None:
